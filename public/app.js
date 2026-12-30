@@ -1,23 +1,33 @@
 "use strict";
-// SundayTranslate: tinyasr skriver norsk tale på mobilen. Lyd lagres og sendes aldri.
+// SundayTranslate: tinyasr skriver norsk tale på mobilen, og Firefox sin motor oversetter den der. Lyd og tekst sendes aldri.
 // Ferdig tekst vises først når hele setningen er hørt; foreløpig tekst står for seg selv nederst.
 const $ = id => document.getElementById(id);
 const Q = new URLSearchParams(location.search);
 const KEY = "st.siste", NAMES = "st.navn", CACHE = "tinyasr-c2e03f2-norsk2";
 const MODEL = ["/m/norsk2-1.bin", "/m/norsk2-2.bin"], MODEL_BYTES = 38252288;
+const TKEY = "st.sprak", OCACHE = "oversett-ff3.0", ENGINE_BYTES = 1779342, NBEN_BYTES = 15672887;
+// Språkene er prøvd på norske kirkesetninger. bytes er størrelsen på fila fra engelsk til språket.
+const LANGS = {
+  en: { name: "English", bytes: 0 },
+  uk: { name: "Українська", bytes: 24271497 },
+  pl: { name: "Polski", bytes: 24210895 },
+  es: { name: "Español", bytes: 24745874 },
+  ar: { name: "العربية", bytes: 24325372 },
+  fa: { name: "فارسی", bytes: 14980420 },
+};
 const show = id => ["start", "load", "listen", "done"].forEach(s => { $(s).hidden = s !== id; });
 const no = (v, d = 1) => v.toFixed(d).replace(".", ",");
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const norm = t => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
 const local = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }, del: k => { try { localStorage.removeItem(k); } catch {} } };
 
-let worker = null, threads = 1, run = null, last = null, wake = null, size = Number(local.get("st.str")) || 28, busy = false;
+let worker = null, threads = 1, run = null, last = null, translator = null, trLang = "", wake = null, size = Number(local.get("st.str")) || 28, busy = false;
 
 function message(t) { $("msg").textContent = t; $("msg").hidden = !t; }
 
 // ---- motor og modell ----
-async function cached(url, onBytes) {
-  const store = await (self.caches ? caches.open(CACHE).catch(() => null) : null);
+async function cached(url, onBytes, name = CACHE) {
+  const store = await (self.caches ? caches.open(name).catch(() => null) : null);
   const hit = store && await store.match(url);
   if (hit) { const b = await hit.arrayBuffer(); onBytes(b.byteLength); return b; }
   const r = await fetch(url);
@@ -32,14 +42,37 @@ const gunzip = parts => new Response(new Blob(parts).stream().pipeThrough(new De
 const get = async u => { const r = await fetch(u); if (!r.ok) throw new Error(`Nedlastingen stoppet (${r.status}).`); return r.arrayBuffer(); };
 const pick = async n => { const b = await get(`/m/${n}-relaxed.wasm`); return WebAssembly.validate(b) ? b : get(`/m/${n}.wasm`); };
 
-async function boot() {
-  if (worker) return;
+async function boot(lang) {
+  const needAsr = !worker, needTr = lang && trLang !== lang;
+  const total = (needAsr ? MODEL_BYTES : 0) + (needTr ? ENGINE_BYTES + NBEN_BYTES + LANGS[lang].bytes : 0);
   let got = 0;
   const step = n => {
     got += n;
-    $("dl").style.width = Math.min(100, got / MODEL_BYTES * 100) + "%";
-    $("dlt").textContent = got >= MODEL_BYTES ? "Gjør klar …" : `${Math.round(got / 1e6)} av ${Math.round(MODEL_BYTES / 1e6)} MB`;
+    $("dl").style.width = Math.min(100, got / total * 100) + "%";
+    $("dlt").textContent = got >= total ? "Gjør klar …" : `${Math.round(got / 1e6)} av ${Math.round(total / 1e6)} MB`;
   };
+  $("dlh").textContent = lang ? `Henter norsk og ${LANGS[lang].name} til mobilen` : "Henter norsk til mobilen";
+  if (!lang) dropTranslator();
+  await Promise.all([needAsr && bootAsr(step), needTr && bootTr(lang, step)]);
+}
+function dropTranslator() { translator?.terminate(); translator = null; trLang = ""; }
+async function bootTr(lang, step) {
+  dropTranslator();
+  const pairs = ["nben"].concat(lang === "en" ? [] : ["en" + lang]), names = ["bergamot", ...pairs];
+  const [wasm, ...bufs] = await Promise.all(names.map(async n => gunzip([await cached(`/o/${n}.bin`, step, OCACHE)])));
+  const w = new Worker("/oversett.js");
+  try {
+    await new Promise((res, rej) => {
+      w.onerror = e => rej(new Error(e.message || "oversetteren startet ikke"));
+      w.onmessage = e => { if (e.data.type === "ready") res(); else if (e.data.type === "error") rej(new Error(e.data.text)); };
+      w.postMessage({ type: "init", wasm, models: pairs.map((pair, i) => ({ pair, buf: bufs[i] })) }, [wasm, ...bufs]);
+    });
+  } catch (e) { w.terminate(); throw e; }
+  w.onmessage = onTranslated;
+  w.onerror = e => translatorFailed(e.message || "ukjent feil");
+  translator = w; trLang = lang;
+}
+async function bootAsr(step) {
   const isolated = self.crossOriginIsolated && typeof SharedArrayBuffer === "function";
   const want = Math.max(1, Number(Q.get("trader")) || (isolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1));
   const [parts, vadGz, wasm, mt, helper] = await Promise.all([
@@ -115,7 +148,7 @@ document.addEventListener("visibilitychange", () => {
 // ---- lytting ----
 function event(t) { const l = run ? run.log : notes; if (l.length < 200) l.push(run ? `${clock((Date.now() - run.t0) / 1000)} ${t}` : t); }
 function fresh() {
-  return { t0: Date.now(), fed: 0, heard: 0, busyMs: 0, bytes: 0, lag: 0, maxLag: 0, late: 0, level2: 0, minutes: [], words: [], paras: [], log: notes.splice(0), mic: null, peak: 0, quiet: 0, stopping: false, names: new Map() };
+  return { t0: Date.now(), fed: 0, heard: 0, busyMs: 0, bytes: 0, lag: 0, maxLag: 0, late: 0, level2: 0, minutes: [], words: [], paras: [], log: notes.splice(0), lang: "", key: Math.random(), sents: [], waiting: 0, trMs: 0, trMax: 0, trN: 0, trBytes: 0, pv: "", pvSent: null, pvOff: false, mic: null, peak: 0, quiet: 0, stopping: false, names: new Map() };
 }
 function onChunk(x) {
   if (!run || run.stopping) return;
@@ -139,8 +172,10 @@ async function start(mic = true) {
   busy = true;
   try {
     message(""); keepAwake(); show("load");
-    try { await boot(); }
-    catch (e) { sleepAgain(); show("start"); message(`Fikk ikke gjort klar norsk. Sjekk nettet og prøv igjen. (${e.message})`); return false; }
+    const lang = LANGS[$("lang").value] ? $("lang").value : "";
+    local.set(TKEY, lang);
+    try { await boot(lang); }
+    catch (e) { sleepAgain(); show("start"); message(`Fikk ikke gjort klar språket. Sjekk nettet og prøv igjen. (${e.message})`); return false; }
     let m = null;
     if (mic) {
       try { m = await openMic(true, onChunk); }
@@ -152,10 +187,12 @@ async function start(mic = true) {
     }
     const names = $("names").value.trim();
     local.set(NAMES, names);
-    [...$("text").querySelectorAll("p")].forEach(p => p.remove());
+    [...$("text").querySelectorAll(".para")].forEach(p => p.remove());
+    $("dir").textContent = lang ? LANGS[lang].name : "Norsk";
+    $("orig").hidden = !lang; $("trfail").hidden = true; $("nowt").lang = lang || "no";
     $("hint").hidden = false; $("nowt").textContent = ""; $("newest").hidden = true;
     $("stop").disabled = false; $("stop").textContent = "Stopp";
-    const r = fresh(); r.mic = m;
+    const r = fresh(); r.mic = m; r.lang = lang;
     for (const w of names.split(/[\s,;]+/)) if (/^\p{Lu}/u.test(w)) r.names.set(norm(w), w.replace(/[^\p{L}\p{N}-]/gu, ""));
     worker.postMessage({ type: "start", names });
     run = r; show("listen");
@@ -202,21 +239,88 @@ function fill(el, words, ids) {
     } else { mark = null; el.append(gap + w.text); }
   });
 }
+// Setninger er det som oversettes. Den siste kan vokse til den får punktum, og oversettes da på nytt.
+function sentences(words, sents) {
+  const changed = new Set();
+  let i = sents.length ? sents.at(-1).to + 1 : 0;
+  for (; i < words.length; i++) {
+    let q = sents.at(-1);
+    if (!q || q.closed) { q = { from: i, to: i, closed: false, tr: null }; sents.push(q); }
+    q.to = i; q.closed = ENDS.test(words[i].text) || q.to - q.from >= 39;
+    changed.add(sents.length - 1);
+  }
+  return changed;
+}
+const join = (words, from, to) => words.slice(from, to + 1).map((w, k) => (k && !w.join ? " " : "") + w.text).join("");
+const within = (r, ids) => r.sents.filter(q => q.from >= ids[0] && q.from <= ids.at(-1));
+// En oversatt setning er gul når minst hvert fjerde ord i den norske var usikkert.
+const shaky = (r, q) => { let n = 0; for (let i = q.from; i <= q.to; i++) if (r.words[i].unsure) n++; return n && n / (q.to - q.from + 1) >= 0.25; };
+function paint(div, r, ids) {
+  const no = document.createElement("p"); no.lang = "no"; fill(no, r.words, ids);
+  if (!r.lang) return div.replaceChildren(no);
+  const p = document.createElement("p"); p.lang = r.lang; p.dir = "auto"; no.className = "orig";
+  for (const q of within(r, ids)) {
+    if (!q.tr) continue;
+    if (p.childNodes.length) p.append(" ");
+    if (shaky(r, q)) p.append(Object.assign(document.createElement("mark"), { textContent: q.tr })); else p.append(q.tr);
+  }
+  div.replaceChildren(p, no);
+}
+function repaint(dirty) {
+  if (!dirty.size) return;
+  const r = run, box = $("text"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 60, ps = box.getElementsByClassName("para"), tall = box.scrollHeight;
+  while (ps.length < r.paras.length) box.append(Object.assign(document.createElement("div"), { className: "para" }));
+  dirty.forEach(i => paint(ps[i], r, r.paras[i]));
+  if (atEnd) box.scrollTop = box.scrollHeight; else if (box.scrollHeight > tall) $("newest").hidden = false;
+}
+const paraOf = (r, id) => r.paras.findIndex(p => p.at(-1) >= id);
 function apply(m) {
-  const r = run, box = $("text"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 60, dirty = new Set();
+  const r = run, dirty = new Set();
   for (const w of m.words) {
     const nm = r.names.get(norm(w.text));
     r.words.push({ text: nm ? w.text.replace(/[\p{L}\p{N}-]+/u, nm) : w.text, start: w.start, end: w.end, join: w.join });
   }
-  if (m.words.length) { const n = r.paras.length; group(r.words, r.paras); for (let i = Math.max(0, n - 1); i < r.paras.length; i++) dirty.add(i); $("hint").hidden = true; }
-  for (const id of m.unsure) if (r.words[id] && !r.names.has(norm(r.words[id].text))) { r.words[id].unsure = true; dirty.add(r.paras.findIndex(p => p.at(-1) >= id)); }
-  if (dirty.size) {
-    const ps = box.getElementsByTagName("p");
-    while (ps.length < r.paras.length) box.append(document.createElement("p"));
-    dirty.forEach(i => fill(ps[i], r.words, r.paras[i]));
-    if (atEnd) box.scrollTop = box.scrollHeight; else if (m.words.length) $("newest").hidden = false;
+  if (m.words.length) {
+    const n = r.paras.length; group(r.words, r.paras); for (let i = Math.max(0, n - 1); i < r.paras.length; i++) dirty.add(i);
+    if (r.lang) sentences(r.words, r.sents).forEach(i => { const q = r.sents[i]; r.waiting++; translator.postMessage({ type: "tr", key: r.key, id: i, text: join(r.words, q.from, q.to) }); });
+    $("hint").hidden = true;
   }
-  if (m.preview !== undefined) $("nowt").textContent = m.preview;
+  for (const id of m.unsure) if (r.words[id] && !r.names.has(norm(r.words[id].text))) { r.words[id].unsure = true; dirty.add(paraOf(r, id)); }
+  repaint(dirty);
+  if (m.preview !== undefined) { r.pv = m.preview; if (r.lang) previewTr(); else $("nowt").textContent = m.preview; }
+}
+// Den foreløpige teksten oversettes bare når forrige er ferdig, så den aldri lager kø for den ferdige.
+function previewTr() {
+  const r = run;
+  if (!r.pv || r.pvOff) { $("nowt").textContent = ""; return; }
+  if (r.pvSent !== null || !translator) return;
+  r.pvSent = r.pv; translator.postMessage({ type: "tr", key: r.key, id: -1, text: r.pv });
+}
+function onTranslated(e) {
+  const m = e.data, r = run;
+  if (m.type === "error") return translatorFailed(m.text);
+  if (!r || m.type !== "tr" || m.key !== r.key || !r.lang) return;
+  r.trBytes = Math.max(r.trBytes, m.bytes);
+  if (m.id < 0) {
+    const sent = r.pvSent; r.pvSent = null;
+    if (m.ms > 700) { r.pvOff = true; event("treg mobil: uten foreløpig oversettelse"); }
+    if (!r.stopping) { $("nowt").textContent = r.pv && !r.pvOff ? m.text : ""; if (r.pv !== sent) previewTr(); }
+    return;
+  }
+  r.waiting--; r.trN++; r.trMs += m.ms; r.trMax = Math.max(r.trMax, m.ms);
+  r.sents[m.id].tr = m.text;
+  repaint(new Set([paraOf(r, r.sents[m.id].from)]));
+  if (r.finished && !r.waiting) end("ferdig");
+}
+// Stopper oversetteren, fortsetter lyttingen på norsk.
+function translatorFailed(t) {
+  dropTranslator();
+  const r = run; if (!r || !r.lang) return;
+  event("oversetteren stoppet: " + t);
+  r.lang = ""; r.waiting = 0; r.sents = [];
+  $("dir").textContent = "Norsk"; $("orig").hidden = true; $("trfail").hidden = false; $("nowt").lang = "no"; $("nowt").textContent = r.pv;
+  repaint(new Set(r.paras.keys()));
+  if (r.finished) end("ferdig");
 }
 $("text").addEventListener("scroll", () => { const b = $("text"); if (b.scrollTop + b.clientHeight >= b.scrollHeight - 60) $("newest").hidden = true; }, { passive: true });
 $("newest").onclick = () => { $("text").scrollTop = $("text").scrollHeight; };
@@ -225,7 +329,10 @@ function onEngine(e) {
   if (m.type === "error") return fail(m.text);
   if (!run) return;
   if (m.type === "text") { run.heard = m.heard; run.busyMs = m.busyMs; run.bytes = Math.max(run.bytes, m.bytes); apply(m); }
-  else if (m.type === "stopped") { apply(m); end("ferdig"); }
+  else if (m.type === "stopped") {
+    const r = run; apply(m); r.finished = true;
+    if (!r.waiting) end("ferdig"); else setTimeout(() => { if (run === r) { event("oversettelsen ble ikke ferdig"); end("ferdig"); } }, 8000);
+  }
 }
 function fail(t) {
   worker?.terminate(); worker = null;
@@ -235,7 +342,7 @@ function fail(t) {
 // ---- slutt og lagring ----
 function result(state) {
   const r = run, secs = (Date.now() - r.t0) / 1000;
-  return { state, when: new Date(r.t0).toISOString(), secs, fed: r.fed, heard: r.heard, busyMs: r.busyMs, bytes: r.bytes, maxLag: r.maxLag, endLag: r.lag, threads, minutes: r.minutes.map(({ lag, mb, load }) => ({ lag, mb, load })), log: r.log, words: r.words, ua: navigator.userAgent };
+  return { state, when: new Date(r.t0).toISOString(), secs, fed: r.fed, heard: r.heard, busyMs: r.busyMs, bytes: r.bytes, maxLag: r.maxLag, endLag: r.lag, threads, minutes: r.minutes.map(({ lag, mb, load }) => ({ lag, mb, load })), log: r.log, words: r.words, lang: r.lang, sents: r.sents, trMs: r.trMs, trMax: r.trMax, trN: r.trN, trBytes: r.trBytes, ua: navigator.userAgent };
 }
 function save(state = "avbrutt") { if (run) { run.saved = Date.now(); if (run.words.length || state !== "avbrutt") local.set(KEY, JSON.stringify(result(state))); } }
 function stop() {
@@ -250,21 +357,24 @@ function end(state) {
   results(last);
   if (state === "feil") { $("all").prepend(Object.assign(document.createElement("div"), { className: "note", textContent: "Lyttingen stoppet av en feil. Teksten fram til da er tatt vare på.", style: "font-family:system-ui" })); }
 }
-const plain = r => group(r.words).map(p => p.map((id, k) => (k && !r.words[id].join ? " " : "") + r.words[id].text).join("")).join("\n\n");
+const plain = r => group(r.words).map(p => r.lang ? within(r, p).map(q => q.tr || "").join(" ") : join(r.words, p[0], p.at(-1))).join("\n\n");
 function results(r) {
   show("done"); scrollTo(0, 0);
   const all = $("all"); all.replaceChildren();
   if (!r.words.length) { const p = document.createElement("p"); p.textContent = "Ingen tale ble gjenkjent. Prøv å legge mobilen nærmere."; all.append(p); }
-  for (const ids of group(r.words)) { const p = document.createElement("p"); fill(p, r.words, ids); all.append(p); }
+  for (const ids of group(r.words)) { const d = document.createElement("div"); d.className = "para"; paint(d, r, ids); all.append(d); }
+  $("orig2").hidden = !r.lang || !r.words.length;
   $("copy").textContent = "Kopier teksten"; $("diag").textContent = "Kopier med måletall"; $("copy").hidden = !r.words.length;
 }
 const report = r => [
   "SundayTranslate " + r.when, "Status: " + r.state, "Lyttet: " + clock(r.secs), `Lyd mottatt: ${Math.round(Math.min(1, r.fed / Math.max(1, r.secs)) * 100)} %`,
   `Lengst etter: ${no(r.maxLag)} s`, `Etter ved slutt: ${no(r.endLag)} s`, `Arbeid per sekund lyd: ${no(r.busyMs / 1000 / Math.max(1, r.heard), 2)} s`, `Minne i motoren: ${Math.round(r.bytes / 1048576)} MB`,
-  `Ord: ${r.words.length}, usikre: ${r.words.filter(w => w.unsure).length}`, "Tråder: " + r.threads, "Nettleser: " + r.ua, "",
+  `Ord: ${r.words.length}, usikre: ${r.words.filter(w => w.unsure).length}`, "Tråder: " + r.threads,
+  r.lang ? `Oversatt til: ${r.lang}, ${r.trN} setninger, snitt ${Math.round(r.trMs / Math.max(1, r.trN))} ms, lengst ${Math.round(r.trMax)} ms, minne ${Math.round(r.trBytes / 1048576)} MB` : "Oversatt til: ingen", "Nettleser: " + r.ua, "",
   "Per minutt (etter / arbeid / minne):", ...r.minutes.map((m, i) => `${i + 1}: ${no(m.lag)} s / ${no(m.load, 2)} / ${m.mb} MB`), "",
   "Hendelser:", ...(r.log.length ? r.log : ["ingen"]), "", "Tekst ([usikre ord] i klammer):",
   group(r.words).map(p => p.map(id => r.words[id].unsure ? `[${r.words[id].text}]` : r.words[id].text).join(" ")).join("\n\n"),
+  ...(r.lang ? ["", "Oversettelse:", plain(r)] : []),
 ].join("\n");
 async function copy(btn, text) {
   try { await navigator.clipboard.writeText(text); btn.textContent = "Kopiert"; }
@@ -279,12 +389,16 @@ $("del").onclick = () => { local.del(KEY); last = null; $("oldBtn").hidden = tru
 $("oldBtn").onclick = () => results(last);
 const zoom = d => { size = Math.min(52, Math.max(18, size + d)); document.documentElement.style.setProperty("--s", size + "px"); local.set("st.str", size); };
 $("less").onclick = () => zoom(-4); $("more").onclick = () => zoom(4); zoom(0);
+for (const [k, v] of Object.entries(LANGS)) $("lang").append(Object.assign(document.createElement("option"), { value: k, textContent: v.name, lang: k }));
+$("lang").value = LANGS[local.get(TKEY)] ? local.get(TKEY) : "";
+function original(on) { const b = $("text"), atEnd = b.scrollTop + b.clientHeight >= b.scrollHeight - 60; document.body.classList.toggle("showorig", on); if (atEnd) b.scrollTop = b.scrollHeight; for (const id of ["orig", "orig2"]) { $(id).textContent = on ? "Skjul norsk" : "Vis norsk"; $(id).setAttribute("aria-pressed", on); } }
+$("orig").onclick = $("orig2").onclick = () => original(!document.body.classList.contains("showorig"));
 $("names").value = local.get(NAMES) || "";
 try {
   last = JSON.parse(local.get(KEY));
   if (last && last.words) { $("oldBtn").hidden = false; if (last.state === "avbrutt") message(`Forrige lytting ble avbrutt etter ${clock(last.secs)}. Teksten er tatt vare på.`); } else last = null;
 } catch { last = null; }
-if (self.caches) caches.keys().then(ks => ks.filter(k => k.startsWith("tinyasr-") && k !== CACHE).forEach(k => caches.delete(k))).catch(() => {});
+if (self.caches) caches.keys().then(ks => ks.filter(k => (k.startsWith("tinyasr-") && k !== CACHE) || (k.startsWith("oversett-") && k !== OCACHE)).forEach(k => caches.delete(k))).catch(() => {});
 if (!navigator.mediaDevices || !self.AudioWorkletNode || !self.DecompressionStream) { $("go").disabled = true; message("Denne nettleseren er for gammel. Oppdater mobilen, eller prøv en annen nettleser."); }
 
 // Til testing uten mikrofon: mater et opptak gjennom samme vei som mikrofonen.

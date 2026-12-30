@@ -3,3 +3,7 @@
 .env*
 .DS_Store
 *.log
+
+# Språkmodeller, hentes med verktoy/hent-sprak.mjs
+/public/o/*.bin
+!/public/o/bergamot.bin

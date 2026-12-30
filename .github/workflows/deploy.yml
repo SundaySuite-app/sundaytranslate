@@ -17,6 +17,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      - run: npm run sprak
       - run: npm run check
       - run: npm run deploy
       - name: Kontroller den ekte siden
