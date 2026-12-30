@@ -17,11 +17,54 @@ test("alle filer koden henter, finnes og er små nok for Cloudflare", () => {
   for (const f of used) assert.ok(fs.statSync(D + f).size < 25 * 1024 * 1024, f);
 });
 
-test("skriptene har gyldig syntaks", () => { for (const f of ["app.js", "engine.js", "helper.js"]) new vm.Script(rd(f).toString()); });
+test("filer som mangler gir 404, gamle lenker går til forsiden", async () => {
+  const w = (await import("../worker.js")).default, go = p => w.fetch(new Request("https://x.no" + p));
+  for (const p of ["/o/enuk.bin", "/m/vad.bin", "/oversett.js", "/api/tull"]) assert.equal((await go(p)).status, 404, p);
+  assert.equal((await go("/123456")).status, 302);
+  assert.equal((await go("/api/health")).status, 200);
+});
+
+test("skriptene har gyldig syntaks", () => { for (const f of ["app.js", "engine.js", "helper.js", "oversett.js", "o/bergamot.js"]) new vm.Script(rd(f).toString()); });
 
 test("nedlastingsmåleren kjenner riktig modellstørrelse", () => {
   const n = Number(/MODEL_BYTES = (\d+)/.exec(rd("app.js"))[1]);
   assert.equal(rd("m/norsk2-1.bin").length + rd("m/norsk2-2.bin").length, n);
+});
+
+const pairs = JSON.parse(fs.readFileSync(new URL("../verktoy/sprak.json", import.meta.url)));
+const fetched = Object.keys(pairs).every(p => fs.existsSync(`${D}o/${p}.bin`));
+const skip = fetched ? false : "språkmodellene er ikke hentet (node verktoy/hent-sprak.mjs)";
+
+test("hvert språk i appen har en modell, og omvendt", () => {
+  const list = /const LANGS = \{([\s\S]*?)\n\};/.exec(rd("app.js"))[1], codes = [...list.matchAll(/^ {2}(\w+):/gm)].map(m => m[1]);
+  assert.deepEqual(Object.keys(pairs).sort(), ["nben", ...codes.filter(c => c !== "en").map(c => "en" + c)].sort());
+});
+
+test("nedlastingsmåleren kjenner størrelsen på språkfilene", { skip }, () => {
+  const src = rd("app.js").toString(), size = f => fs.statSync(`${D}o/${f}.bin`).size;
+  assert.equal(size("bergamot"), Number(/ENGINE_BYTES = (\d+)/.exec(src)[1]));
+  assert.equal(size("nben"), Number(/NBEN_BYTES = (\d+)/.exec(src)[1]));
+  for (const m of src.matchAll(/^ {2}(\w+): \{ name: .*bytes: (\d+)/gm)) if (m[1] !== "en") assert.equal(size("en" + m[1]), Number(m[2]), m[1]);
+});
+
+async function translator(...names) {
+  const got = [], c = { performance, console, TextDecoder, TextEncoder, WebAssembly, setTimeout, clearTimeout, postMessage: m => got.push(m), location: { href: "" } };
+  c.self = c; vm.createContext(c); c.importScripts = f => vm.runInContext(rd(f.slice(1)).toString(), c); vm.runInContext(rd("oversett.js").toString(), c);
+  const gz = f => ab(zlib.gunzipSync(rd(`o/${f}.bin`)));
+  await c.onmessage({ data: { type: "init", wasm: gz("bergamot"), models: names.map(pair => ({ pair, buf: gz(pair) })) } });
+  assert.deepEqual(got.map(m => m.type), ["ready"]);
+  return async text => { await c.onmessage({ data: { type: "tr", id: 0, key: 1, text } }); return got.at(-1).text; };
+}
+
+test("oversetteren kan kirkeord", { skip }, async () => {
+  const t = await translator("nben");
+  for (const [no, en] of [["Vi er frelst av nåde.", /saved.*grace/i], ["Hun ble døpt i går.", /baptized/i], ["Herren er min hyrde.", /lord.*shepherd/i], ["Vi skal feire nattverd i dag.", /communion/i],
+    ["Vi lovsynger Gud.", /praise/i], ["Konfirmantene samles.", /confirm/i], ["Og det er nådde, altså.", /grace/i], ["Vi nådde toppen.", /reached/i], ["Neste onsdag klokka sju er det møte.", /seven o'clock/i], ["Klokka sju om morgenen er det møte.", /seven/i]]) assert.match(await t(no), en);
+  assert.equal(await t("  "), "");
+});
+
+test("alle språkene gir tekst i riktig skrift", { skip }, async () => {
+  for (const [l, re] of [["uk", /[а-яіїє]{4}/i], ["pl", /ł|ą|ę|ś|z/], ["es", /gracia/i], ["ar", /[\u0600-\u06ff]{4}/], ["fa", /[\u0600-\u06ff]{4}/]]) assert.match(await (await translator("nben", "en" + l))("Vi er frelst av nåde."), re, l);
 });
 
 test("ord de to lesningene er uenige om, blir usikre", () => {

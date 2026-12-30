@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "npx --yes wrangler@4 dev --port 3140",
+    "sprak": "node verktoy/hent-sprak.mjs",
     "check": "node --test test/*.test.mjs",
     "build": "npx --yes wrangler@4 deploy --dry-run",
-    "deploy:prove": "npx --yes wrangler@4 deploy --env prove",
-    "deploy": "npx --yes wrangler@4 deploy"
+    "deploy:prove": "npm run sprak && npx --yes wrangler@4 deploy --env prove",
+    "deploy": "npm run sprak && npx --yes wrangler@4 deploy"
   }
 }

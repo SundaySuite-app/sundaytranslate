@@ -4,6 +4,28 @@ Lightweight ADRs. Newest first.
 
 ---
 
+## ADR-003 — Oversettelse på mobilen med Firefox sin motor
+
+- **Status:** vedtatt 2026-12-30.
+- **Krav fra eier:** gratis, åpen kildekode og på mobilen. Skytjenester er derfor ute, selv om de oversatte noe bedre.
+- **Valg:** Bergamot v0.6.0 og Firefox-modellene 3.0 (MPL 2.0), norsk → engelsk → valgt språk.
+- **Målt:** korte kirkesetninger der nøkkelordet ble riktig. Tinytranslate gjorde «Hun ble døpt» til «She was put to death».
+
+  | | Firefox | Tinytranslate |
+  |---|---|---|
+  | norsk → engelsk | 35/36 | 18/36 |
+  | engelsk → ukrainsk | 31/33 | 26/33 |
+  | engelsk → polsk | 32/33 | 22/33 |
+  | engelsk → spansk | 32/33 | 32/33 |
+  | engelsk → arabisk | 32/33 | 28/33 |
+
+  Persisk er bare lest gjennom, ikke målt. Ingen av språkene er vurdert av morsmålsbrukere.
+- **Bare hele setninger blir stående.** Den foreløpige teksten oversettes også, men viker alltid for den ferdige.
+- **Svikter oversetteren,** fortsetter lyttingen og teksten vises på norsk.
+- **Ikke mulig nå:** somali og tigrinja finnes ikke hos Firefox. Tinytranslate har somali, men svak norsk.
+
+---
+
 ## ADR-002 — Én mobil, norsk tale til tekst, alt på mobilen
 
 - **Status:** vedtatt 2026-12-30. Erstatter hele den gamle appen (tolk, lytting, økter; siste versjon er commit `6869d7d`).
@@ -12,7 +34,7 @@ Lightweight ADRs. Newest first.
   direkte tekst fikk med 74 % av ordene med 21 % feil, ferdig tekst 90 % med 10 % feil. Prisen er 10–20 sekunder ventetid.
 - **Modellen er justert:** verdien for «skriv ingenting» er trukket ned med 2,0, ellers hopper den over ord (`verktoy/lag-modell.py`).
 - **Gult betyr usikkert:** lyden leses to ganger (beam 4 og 1), og ord der de er uenige merkes. 43 % av de gule er feil, og de fanger 38 % av feilene.
-- **Oversettelse venter** til lyttingen holder mål på ekte mobiler.
+- **Oversettelse:** se ADR-003.
 - **Databasen er urørt:** `translator`-skjemaet og migreringene står til de slettes bevisst.
 
 ---

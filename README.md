@@ -1,11 +1,14 @@
 # SundayTranslate
 
-Skriver norsk tale som tekst på din egen mobil: [translate.sundaysuite.app](https://translate.sundaysuite.app).
+Skriver norsk tale som tekst på din egen mobil, på norsk eller oversatt til engelsk, ukrainsk, polsk, spansk, arabisk eller persisk: [translate.sundaysuite.app](https://translate.sundaysuite.app).
 
-Alt skjer på mobilen. Lyden lagres ikke og sendes ikke noe sted. Ord appen er usikker på, blir gule.
+Alt skjer på mobilen. Lyden lagres ikke, og verken lyd eller tekst sendes noe sted. Ord appen er usikker på, blir gule.
 
 ## Lisenser
 
 Koden er under [MIT](LICENSE). Talegjenkjenningen er [tinyasr](https://github.com/dkaraush/tinyasr) (Apache 2.0, se
 `public/tinyasr-LICENSE.txt`). `public/engine.js` og `public/helper.js` bygger på demoen derfra. Språkmodellen i
 `public/m/norsk2-*.bin` er endret: verdien for å skrive ingenting er trukket ned med 2,0.
+
+Oversettelsen er [Firefox Translations](https://github.com/mozilla/translations) (MPL 2.0, se `public/o/MPL-2.0.txt`).
+Motoren i `public/o/` er uendret. Språkfilene hentes fra Mozilla med `npm run sprak`.
