@@ -17,6 +17,13 @@ test("alle filer koden henter, finnes og er små nok for Cloudflare", () => {
   for (const f of used) assert.ok(fs.statSync(D + f).size < 25 * 1024 * 1024, f);
 });
 
+test("filer som mangler gir 404, gamle lenker går til forsiden", async () => {
+  const w = (await import("../worker.js")).default, go = p => w.fetch(new Request("https://x.no" + p));
+  for (const p of ["/o/enuk.bin", "/m/vad.bin", "/oversett.js", "/api/tull"]) assert.equal((await go(p)).status, 404, p);
+  assert.equal((await go("/123456")).status, 302);
+  assert.equal((await go("/api/health")).status, 200);
+});
+
 test("skriptene har gyldig syntaks", () => { for (const f of ["app.js", "engine.js", "helper.js", "oversett.js", "o/bergamot.js"]) new vm.Script(rd(f).toString()); });
 
 test("nedlastingsmåleren kjenner riktig modellstørrelse", () => {

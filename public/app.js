@@ -31,6 +31,7 @@ async function cached(url, onBytes, name = CACHE) {
   const hit = store && await store.match(url);
   if (hit) { const b = await hit.arrayBuffer(); onBytes(b.byteLength); return b; }
   const r = await fetch(url);
+  if (r.redirected) throw new Error("Fila finnes ikke ennå. Prøv igjen om et minutt.");
   if (!r.ok) throw new Error(`Nedlastingen stoppet (${r.status}).`);
   const rd = r.body.getReader(), parts = [];
   for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); onBytes(value.length); }
