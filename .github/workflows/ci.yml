@@ -1,5 +1,3 @@
-# CI — every push/PR runs the same gate as local `npm run check`
-# (tsc --noEmit && eslint && vitest run).
 name: ci
 on:
   push:
@@ -14,20 +12,14 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
       - run: npm run check
 
   build:
-    # The OpenNext/Cloudflare build catches bundling/runtime breaks the check job
-    # does NOT — e.g. a Node-runtime middleware OpenNext rejects — which otherwise
-    # only surface at deploy. (No Cloudflare auth: builds the Worker, not deploy.)
+    # Pakker Workeren uten å publisere; fanger feil i wrangler.jsonc og for store filer.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-      - run: npm ci
-      - run: npm run cf:build
+      - run: npm run build

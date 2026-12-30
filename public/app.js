@@ -1,0 +1,302 @@
+"use strict";
+// SundayTranslate: tinyasr skriver norsk tale på mobilen. Lyd lagres og sendes aldri.
+// Ferdig tekst vises først når hele setningen er hørt; foreløpig tekst står for seg selv nederst.
+const $ = id => document.getElementById(id);
+const Q = new URLSearchParams(location.search);
+const KEY = "st.siste", NAMES = "st.navn", CACHE = "tinyasr-c2e03f2-norsk2";
+const MODEL = ["/m/norsk2-1.bin", "/m/norsk2-2.bin"], MODEL_BYTES = 38252288;
+const show = id => ["start", "load", "listen", "done"].forEach(s => { $(s).hidden = s !== id; });
+const no = (v, d = 1) => v.toFixed(d).replace(".", ",");
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const norm = t => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+const local = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }, del: k => { try { localStorage.removeItem(k); } catch {} } };
+
+let worker = null, threads = 1, run = null, last = null, wake = null, size = Number(local.get("st.str")) || 28, busy = false;
+
+function message(t) { $("msg").textContent = t; $("msg").hidden = !t; }
+
+// ---- motor og modell ----
+async function cached(url, onBytes) {
+  const store = await (self.caches ? caches.open(CACHE).catch(() => null) : null);
+  const hit = store && await store.match(url);
+  if (hit) { const b = await hit.arrayBuffer(); onBytes(b.byteLength); return b; }
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`Nedlastingen stoppet (${r.status}).`);
+  const rd = r.body.getReader(), parts = [];
+  for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); onBytes(value.length); }
+  const blob = new Blob(parts);
+  if (store) await store.put(url, new Response(blob)).catch(() => {});  // full lagring: hentes på nytt neste gang
+  return blob.arrayBuffer();
+}
+const gunzip = parts => new Response(new Blob(parts).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+const get = async u => { const r = await fetch(u); if (!r.ok) throw new Error(`Nedlastingen stoppet (${r.status}).`); return r.arrayBuffer(); };
+const pick = async n => { const b = await get(`/m/${n}-relaxed.wasm`); return WebAssembly.validate(b) ? b : get(`/m/${n}.wasm`); };
+
+async function boot() {
+  if (worker) return;
+  let got = 0;
+  const step = n => {
+    got += n;
+    $("dl").style.width = Math.min(100, got / MODEL_BYTES * 100) + "%";
+    $("dlt").textContent = got >= MODEL_BYTES ? "Gjør klar …" : `${Math.round(got / 1e6)} av ${Math.round(MODEL_BYTES / 1e6)} MB`;
+  };
+  const isolated = self.crossOriginIsolated && typeof SharedArrayBuffer === "function";
+  const want = Math.max(1, Number(Q.get("trader")) || (isolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1));
+  const [parts, vadGz, wasm, mt, helper] = await Promise.all([
+    Promise.all(MODEL.map(u => cached(u, step))), get("/m/vad.bin"), pick("tinyasr"),
+    isolated && want > 1 ? pick("tinyasr-mt").catch(() => null) : null, fetch("/helper.js").then(r => r.text()),
+  ]);
+  const [model, vad] = await Promise.all([gunzip(parts), gunzip([vadGz])]);
+  const w = new Worker("/engine.js");
+  try {
+    await new Promise((res, rej) => {
+      w.onerror = e => rej(new Error(e.message || "motoren startet ikke"));
+      w.onmessage = e => { if (e.data.type === "ready") { threads = e.data.threads; res(); } else if (e.data.type === "error") rej(new Error(e.data.text)); };
+      w.postMessage({ type: "init", wasm, mt, model, vad, helper, threads: want }, [wasm, model, vad].concat(mt ? [mt] : []));
+    });
+  } catch (e) { w.terminate(); throw e; }
+  w.onmessage = onEngine;
+  w.onerror = e => fail(e.message || "ukjent feil");
+  worker = w;
+}
+
+// ---- mikrofon (48 kHz -> 16 kHz i worklet, samme metode som tinyasr sin demo) ----
+const PROC = `class P extends AudioWorkletProcessor{constructor(){super();this.r=sampleRate/16000;this.t=0;this.p=0;this.q=0;this.o=[]}
+process(i){const c=i[0][0];if(!c)return true;const r=this.r,n=c.length,x=new Float32Array(n);
+for(let j=0;j<n;j++){const a=j>0?c[j-1]:this.p,b=c[j],d=j+1<n?c[j+1]:c[j];x[j]=r>=2?(a+b+d)/3:b}
+let t=this.t;while(t<n-1){const k=Math.floor(t),f=t-k,a=k<0?this.q:x[k];this.o.push(a+(x[k+1]-a)*f);t+=r}
+this.t=t-n;this.p=c[n-1];this.q=x[n-1];
+if(this.o.length>=640){const o=Float32Array.from(this.o);this.o=[];this.port.postMessage(o,[o.buffer])}return true}}
+registerProcessor("p",P)`;
+async function openMic(raw, onChunk) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: raw ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : true });
+  let ctx;
+  try {
+    ctx = new AudioContext();
+    const url = URL.createObjectURL(new Blob([PROC], { type: "text/javascript" }));
+    await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
+    const node = new AudioWorkletNode(ctx, "p");
+    node.port.onmessage = e => onChunk(e.data);
+    ctx.createMediaStreamSource(stream).connect(node);
+    if (ctx.state !== "running") await ctx.resume();
+  } catch (e) { stream.getTracks().forEach(t => t.stop()); ctx?.close(); throw e; }
+  const track = stream.getAudioTracks()[0];
+  track.onended = () => event("mikrofonen ble koblet fra");
+  track.onmute = () => event("mikrofonen ble dempet av mobilen");
+  track.onunmute = () => event("mikrofonen er tilbake");
+  ctx.onstatechange = () => { if (run && ctx.state !== "closed") event("lyd: " + ctx.state); };
+  return { stream, ctx };
+}
+function closeMic(m) { if (!m) return; m.ctx.onstatechange = null; m.stream.getTracks().forEach(t => { t.onended = t.onmute = t.onunmute = null; t.stop(); }); m.ctx.close(); }
+
+// ---- hold skjermen våken ----
+// Må startes av selve trykket. Virker ikke nettleserens egen lås, spilles en lydløs film: den holder også skjermen på.
+const notes = [];
+async function keepAwake() {
+  try {
+    wake = await navigator.wakeLock.request("screen");
+    wake.onrelease = () => { wake = null; };
+    return;
+  } catch (e) { event("skjermlås: " + (e.name || "finnes ikke")); }
+  const v = $("vaken");
+  try {
+    v.ontimeupdate = () => { if (v.currentTime > 6) v.currentTime = Math.random(); };
+    await v.play(); event("skjermen holdes våken med film");
+  } catch (e) { event("film: " + e.name); }
+}
+function sleepAgain() { wake?.release().catch(() => {}); wake = null; const v = $("vaken"); v.ontimeupdate = null; v.pause(); }
+document.addEventListener("visibilitychange", () => {
+  if (!run) return;
+  event(document.hidden ? "siden ble skjult" : "siden er synlig igjen");
+  save();
+  if (!document.hidden) { if (!wake) keepAwake(); run.mic?.ctx.resume().catch(() => {}); }
+});
+
+// ---- lytting ----
+function event(t) { const l = run ? run.log : notes; if (l.length < 200) l.push(run ? `${clock((Date.now() - run.t0) / 1000)} ${t}` : t); }
+function fresh() {
+  return { t0: Date.now(), fed: 0, heard: 0, busyMs: 0, bytes: 0, lag: 0, maxLag: 0, late: 0, level2: 0, minutes: [], words: [], paras: [], log: notes.splice(0), mic: null, peak: 0, quiet: 0, stopping: false, names: new Map() };
+}
+function onChunk(x) {
+  if (!run || run.stopping) return;
+  let p = 0, e = 0;
+  for (const v of x) { p = Math.max(p, Math.abs(v)); e += v * v; }
+  run.peak = Math.max(run.peak, p);
+  run.level = Math.sqrt(e / x.length);
+  run.fed += x.length / 16000;
+  worker.postMessage({ type: "audio", x }, [x.buffer]);
+}
+// Noen mobiler gir bare stillhet uten nettleserens egen lydbehandling: åpne på nytt med den på.
+async function checkSilent(r) {
+  if (run !== r || r.peak >= 0.001 || !r.mic) return;
+  event("ingen lyd, prøver mikrofonen med nettleserens lydbehandling");
+  closeMic(r.mic); r.mic = null;
+  try { const m = await openMic(false, onChunk); if (run === r && !r.stopping) r.mic = m; else closeMic(m); }
+  catch (e) { event("mikrofonfeil: " + e.name); }
+}
+async function start(mic = true) {
+  if (busy || run) return false;
+  busy = true;
+  try {
+    message(""); keepAwake(); show("load");
+    try { await boot(); }
+    catch (e) { sleepAgain(); show("start"); message(`Fikk ikke gjort klar norsk. Sjekk nettet og prøv igjen. (${e.message})`); return false; }
+    let m = null;
+    if (mic) {
+      try { m = await openMic(true, onChunk); }
+      catch (e) {
+        sleepAgain(); show("start");
+        message(e.name === "NotAllowedError" ? "Mikrofonen er sperret. Gi siden lov til å bruke mikrofonen i nettleseren, og prøv igjen." : `Fikk ikke åpnet mikrofonen. (${e.name})`);
+        return false;
+      }
+    }
+    const names = $("names").value.trim();
+    local.set(NAMES, names);
+    [...$("text").querySelectorAll("p")].forEach(p => p.remove());
+    $("hint").hidden = false; $("nowt").textContent = ""; $("newest").hidden = true;
+    $("stop").disabled = false; $("stop").textContent = "Stopp";
+    const r = fresh(); r.mic = m;
+    for (const w of names.split(/[\s,;]+/)) if (/^\p{Lu}/u.test(w)) r.names.set(norm(w), w.replace(/[^\p{L}\p{N}-]/gu, ""));
+    worker.postMessage({ type: "start", names });
+    run = r; show("listen");
+    if (mic) setTimeout(() => checkSilent(r), 2500);
+    r.timer = setInterval(tick, 250);
+    return true;
+  } finally { busy = false; }
+}
+function tick() {
+  const r = run; if (!r) return;
+  const lag = Math.max(0, r.fed - r.heard); r.lag = lag; r.maxLag = Math.max(r.maxLag, lag);
+  const secs = (Date.now() - r.t0) / 1000;
+  $("lvl").style.transform = `scaleX(${Math.min(1, Math.max(0, (20 * Math.log10((r.level || 0) + 1e-6) + 60) / 50))})`;
+  r.quiet = (r.level || 0) < 0.002 ? r.quiet + 1 : 0;
+  $("info").textContent = r.stopping ? "Fullfører" : r.quiet > 40 ? "Hører lite. Flytt mobilen nærmere." : `Lytter ${clock(secs)}`;
+  // henger motoren etter i ti sekunder, slår vi av det som kan unnværes
+  r.late = lag > 4 ? r.late + 1 : 0;
+  if (r.late > 40 && r.level2 < 2 && !r.stopping) { r.late = 0; r.level2++; event(r.level2 === 1 ? "treg mobil: uten gule ord" : "treg mobil: uten foreløpig tekst"); worker.postMessage({ type: "lighten" }); if (r.level2 === 2) $("nowt").textContent = ""; }
+  const min = Math.floor(secs / 60);
+  if (r.minutes.length <= min) r.minutes.push({ lag: 0, mb: 0, load: 0, b0: r.busyMs, h0: r.heard });
+  const m = r.minutes[min];
+  if (m) { m.lag = Math.max(m.lag, lag); m.mb = Math.round(r.bytes / 1048576); m.load = (r.busyMs - m.b0) / 1000 / Math.max(0.5, r.heard - m.h0); }
+  if (!r.saved || Date.now() - r.saved > 5000) save();
+}
+
+// ---- tekst ----
+const ENDS = /[.!?…]["»”]?$/;
+// Nytt avsnitt ved pause etter en setning, eller når avsnittet er blitt langt.
+function group(words, paras = []) {
+  const from = paras.length ? paras[paras.length - 1].at(-1) + 1 : 0;
+  for (let i = from; i < words.length; i++) {
+    const p = paras.at(-1), prev = i && words[i - 1];
+    if (!p || (ENDS.test(prev.text) && (words[i].start - prev.end > 1.2 || p.length > 45))) paras.push([i]); else p.push(i);
+  }
+  return paras;
+}
+function fill(el, words, ids) {
+  el.replaceChildren();
+  let mark = null;
+  ids.forEach((id, k) => {
+    const w = words[id], gap = k && !w.join ? " " : "";
+    if (w.unsure) {
+      if (!mark) { if (gap) el.append(gap); mark = document.createElement("mark"); el.append(mark); mark.append(w.text); } else mark.append(gap + w.text);
+    } else { mark = null; el.append(gap + w.text); }
+  });
+}
+function apply(m) {
+  const r = run, box = $("text"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 60, dirty = new Set();
+  for (const w of m.words) {
+    const nm = r.names.get(norm(w.text));
+    r.words.push({ text: nm ? w.text.replace(/[\p{L}\p{N}-]+/u, nm) : w.text, start: w.start, end: w.end, join: w.join });
+  }
+  if (m.words.length) { const n = r.paras.length; group(r.words, r.paras); for (let i = Math.max(0, n - 1); i < r.paras.length; i++) dirty.add(i); $("hint").hidden = true; }
+  for (const id of m.unsure) if (r.words[id] && !r.names.has(norm(r.words[id].text))) { r.words[id].unsure = true; dirty.add(r.paras.findIndex(p => p.at(-1) >= id)); }
+  if (dirty.size) {
+    const ps = box.getElementsByTagName("p");
+    while (ps.length < r.paras.length) box.append(document.createElement("p"));
+    dirty.forEach(i => fill(ps[i], r.words, r.paras[i]));
+    if (atEnd) box.scrollTop = box.scrollHeight; else if (m.words.length) $("newest").hidden = false;
+  }
+  if (m.preview !== undefined) $("nowt").textContent = m.preview;
+}
+$("text").addEventListener("scroll", () => { const b = $("text"); if (b.scrollTop + b.clientHeight >= b.scrollHeight - 60) $("newest").hidden = true; }, { passive: true });
+$("newest").onclick = () => { $("text").scrollTop = $("text").scrollHeight; };
+function onEngine(e) {
+  const m = e.data;
+  if (m.type === "error") return fail(m.text);
+  if (!run) return;
+  if (m.type === "text") { run.heard = m.heard; run.busyMs = m.busyMs; run.bytes = Math.max(run.bytes, m.bytes); apply(m); }
+  else if (m.type === "stopped") { apply(m); end("ferdig"); }
+}
+function fail(t) {
+  worker?.terminate(); worker = null;
+  if (run) { event("feil: " + t); end("feil"); } else { sleepAgain(); show("start"); message("Noe gikk galt. Prøv igjen. (" + t + ")"); }
+}
+
+// ---- slutt og lagring ----
+function result(state) {
+  const r = run, secs = (Date.now() - r.t0) / 1000;
+  return { state, when: new Date(r.t0).toISOString(), secs, fed: r.fed, heard: r.heard, busyMs: r.busyMs, bytes: r.bytes, maxLag: r.maxLag, endLag: r.lag, threads, minutes: r.minutes.map(({ lag, mb, load }) => ({ lag, mb, load })), log: r.log, words: r.words, ua: navigator.userAgent };
+}
+function save(state = "avbrutt") { if (run) { run.saved = Date.now(); if (run.words.length || state !== "avbrutt") local.set(KEY, JSON.stringify(result(state))); } }
+function stop() {
+  if (!run || run.stopping) return;
+  run.stopping = true; run.lagAtStop = run.lag; $("stop").disabled = true; $("stop").textContent = "Fullfører …";
+  closeMic(run.mic); run.mic = null;
+  worker.postMessage({ type: "stop" });
+}
+function end(state) {
+  if (run.stopping) run.lag = run.lagAtStop;
+  clearInterval(run.timer); closeMic(run.mic); save(state); last = result(state); run = null; sleepAgain();
+  results(last);
+  if (state === "feil") { $("all").prepend(Object.assign(document.createElement("div"), { className: "note", textContent: "Lyttingen stoppet av en feil. Teksten fram til da er tatt vare på.", style: "font-family:system-ui" })); }
+}
+const plain = r => group(r.words).map(p => p.map((id, k) => (k && !r.words[id].join ? " " : "") + r.words[id].text).join("")).join("\n\n");
+function results(r) {
+  show("done"); scrollTo(0, 0);
+  const all = $("all"); all.replaceChildren();
+  if (!r.words.length) { const p = document.createElement("p"); p.textContent = "Ingen tale ble gjenkjent. Prøv å legge mobilen nærmere."; all.append(p); }
+  for (const ids of group(r.words)) { const p = document.createElement("p"); fill(p, r.words, ids); all.append(p); }
+  $("copy").textContent = "Kopier teksten"; $("diag").textContent = "Kopier med måletall"; $("copy").hidden = !r.words.length;
+}
+const report = r => [
+  "SundayTranslate " + r.when, "Status: " + r.state, "Lyttet: " + clock(r.secs), `Lyd mottatt: ${Math.round(Math.min(1, r.fed / Math.max(1, r.secs)) * 100)} %`,
+  `Lengst etter: ${no(r.maxLag)} s`, `Etter ved slutt: ${no(r.endLag)} s`, `Arbeid per sekund lyd: ${no(r.busyMs / 1000 / Math.max(1, r.heard), 2)} s`, `Minne i motoren: ${Math.round(r.bytes / 1048576)} MB`,
+  `Ord: ${r.words.length}, usikre: ${r.words.filter(w => w.unsure).length}`, "Tråder: " + r.threads, "Nettleser: " + r.ua, "",
+  "Per minutt (etter / arbeid / minne):", ...r.minutes.map((m, i) => `${i + 1}: ${no(m.lag)} s / ${no(m.load, 2)} / ${m.mb} MB`), "",
+  "Hendelser:", ...(r.log.length ? r.log : ["ingen"]), "", "Tekst ([usikre ord] i klammer):",
+  group(r.words).map(p => p.map(id => r.words[id].unsure ? `[${r.words[id].text}]` : r.words[id].text).join(" ")).join("\n\n"),
+].join("\n");
+async function copy(btn, text) {
+  try { await navigator.clipboard.writeText(text); btn.textContent = "Kopiert"; }
+  catch { btn.textContent = "Fikk ikke kopiert. Marker teksten selv."; }
+}
+$("go").onclick = () => start();
+$("stop").onclick = stop;
+$("again").onclick = () => { show("start"); message(""); $("oldBtn").hidden = !last; };
+$("copy").onclick = () => copy($("copy"), plain(last));
+$("diag").onclick = () => copy($("diag"), report(last));
+$("del").onclick = () => { local.del(KEY); last = null; $("oldBtn").hidden = true; show("start"); };
+$("oldBtn").onclick = () => results(last);
+const zoom = d => { size = Math.min(52, Math.max(18, size + d)); document.documentElement.style.setProperty("--s", size + "px"); local.set("st.str", size); };
+$("less").onclick = () => zoom(-4); $("more").onclick = () => zoom(4); zoom(0);
+$("names").value = local.get(NAMES) || "";
+try {
+  last = JSON.parse(local.get(KEY));
+  if (last && last.words) { $("oldBtn").hidden = false; if (last.state === "avbrutt") message(`Forrige lytting ble avbrutt etter ${clock(last.secs)}. Teksten er tatt vare på.`); } else last = null;
+} catch { last = null; }
+if (self.caches) caches.keys().then(ks => ks.filter(k => k.startsWith("tinyasr-") && k !== CACHE).forEach(k => caches.delete(k))).catch(() => {});
+if (!navigator.mediaDevices || !self.AudioWorkletNode || !self.DecompressionStream) { $("go").disabled = true; message("Denne nettleseren er for gammel. Oppdater mobilen, eller prøv en annen nettleser."); }
+
+// Til testing uten mikrofon: mater et opptak gjennom samme vei som mikrofonen.
+self.prove = {
+  start: () => start(false), stop, get run() { return run; }, get last() { return last; }, report: () => report(last),
+  async feed(pcm, speed = 1) {
+    const t0 = performance.now();
+    for (let i = 0; i < pcm.length && run && !run.stopping;) {
+      const due = Math.min(pcm.length, Math.floor((performance.now() - t0) / 1000 * speed * 16000));
+      while (i + 640 <= due) { onChunk(pcm.slice(i, i + 640)); i += 640; }
+      if (due >= pcm.length) break;
+      await new Promise(r => setTimeout(r, 40));
+    }
+  },
+};
