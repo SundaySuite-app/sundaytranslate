@@ -24,7 +24,7 @@ test("filer som mangler gir 404, gamle lenker går til forsiden", async () => {
   assert.equal((await go("/api/health")).status, 200);
 });
 
-test("skriptene har gyldig syntaks", () => { for (const f of ["app.js", "engine.js", "helper.js", "oversett.js", "o/bergamot.js"]) new vm.Script(rd(f).toString()); });
+test("skriptene har gyldig syntaks", () => { for (const f of ["app.js", "engine.js", "helper.js", "oversett.js", "bibel.js", "o/bergamot.js"]) new vm.Script(rd(f).toString()); });
 
 test("nedlastingsmåleren kjenner riktig modellstørrelse", () => {
   const n = Number(/MODEL_BYTES = (\d+)/.exec(rd("app.js"))[1]);
@@ -63,6 +63,14 @@ test("oversetteren kan kirkeord", { skip }, async () => {
   assert.equal(await t("  "), "");
 });
 
+test("a-former blir forstått", { skip }, async () => {
+  const t = await translator("nben");
+  for (const [no, en] of [["Jødefolket har vandra i ørkenen i 40 år, og nå skal de inn i landet.", /walk|wander/i], ["Vi skal vandra i lyset.", /walk in the light/i], ["Gud har elska oss først.", /loved us/i], ["David ble salva til konge.", /anointed/i],
+    ["Har du merka det?", /noticed/i], ["Gud skal ha æra.", /glory|honou?r/i], ["Trua på Gud er sterk.", /^Faith/], ["Han ble trua på livet.", /threat/i], ["Kjerka er full.", /church/i], ["Vi har synda mot deg.", /sinned/i], ["Synda skiller oss fra Gud.", /sin /i]]) assert.match(await t(no), en, no);
+  // substantiv med samme form skal stå i fred
+  for (const [no, en] of [["Vi husker minna fra krigen.", /memor/i], ["Plaga kom over Egypt.", /plague/i], ["Barna og jenta gikk hjem.", /(children|kids).*girl/i]]) assert.match(await t(no), en, no);
+});
+
 test("alle språkene gir tekst i riktig skrift", { skip }, async () => {
   for (const [l, re] of [["uk", /[а-яіїє]{4}/i], ["pl", /ł|ą|ę|ś|z/], ["es", /gracia/i], ["ar", /[\u0600-\u06ff]{4}/], ["fa", /[\u0600-\u06ff]{4}/]]) assert.match(await (await translator("nben", "en" + l))("Vi er frelst av nåde."), re, l);
 });
@@ -79,11 +87,55 @@ test("motoren starter, finner ikke på ord i stillhet og tåler å bli lettet", 
   await go({ type: "init", threads: 1, wasm: ab(rd("m/tinyasr.wasm")), vad: ab(zlib.gunzipSync(rd("m/vad.bin"))),
     model: ab(zlib.gunzipSync(Buffer.concat([rd("m/norsk2-1.bin"), rd("m/norsk2-2.bin")]))) });
   assert.equal(got[0].type, "ready");
-  await go({ type: "start", names: "Porsgrunn misjonskirke" });
+  await go({ type: "start", church: ["Porsgrunn"] });
   for (let i = 0; i < 40; i++) { if (i === 10 || i === 20) await go({ type: "lighten" }); await go({ type: "audio", x: new Float32Array(1600) }); }
   await go({ type: "stop" });
   assert.deepEqual(got.filter(m => m.type === "error"), []);
   assert.equal(got.at(-1).type, "stopped");
   assert.equal(got.flatMap(m => m.words || []).length, 0);
   assert.equal(got.at(-2).level, 2);
+});
+
+function bibel() { const c = { module: { exports: {} } }; vm.createContext(c); vm.runInContext(rd("bibel.js").toString(), c); return c.module.exports; }
+const steder = t => [...bibel().bibelsteder(t.split(" "))].map(b => b.text);
+
+test("bibelsteder kjennes igjen, også når boka er hørt litt feil", () => {
+  for (const [t, vil] of [["Vi skal til Josfa, kapittel 1, vers 1, til og med 9, om vi", "Josva 1,1–9"], ["første Mosebok kapittel tolv, vers en til tre.", "1. Mosebok 12,1–3"], ["Han siterer 5. Mosebog 6, vers 4.", "5. Mosebok 6,4"],
+    ["i Romerbrevet 8, 28.", "Romerbrevet 8,28"], ["i Romerbrevet åtte, vers tjueåtte", "Romerbrevet 8,28"], ["Salme 23 er kjent", "Salme 23"], ["Efeserbrevet 2, vers 8 og 9:", "Efeserbrevet 2,8–9"], ["Matteus 5, vers 3-12.", "Matteus 5,3–12"],
+    ["andre timotøysbrev 3, vers 16.", "2. Timoteusbrev 3,16"], ["Første Johannes brev 4, vers 19", "1. Johannesbrev 4,19"], ["Johannes' åpenbaring 21, vers 4", "Johannes' åpenbaring 21,4"], ["apostlenes gjerninger 2, vers 42.", "Apostlenes gjerninger 2,42"],
+    ["Fra Johannes 3,16 leser vi", "Johannes 3,16"], ["Jakobs brev kapittel 1, vers 5.", "Jakobs brev 1,5"]]) assert.deepEqual(steder(t), [vil], t);
+});
+
+test("vanlig tale blir ikke til bibelsteder", () => {
+  for (const t of ["Naboen heter Lukas og er 12 år.", "Kapittel 3 i boka handler om matlaging.", "Markus 5 år kom på besøk", "Johannes og jeg gikk 3 turer", "De 3 første versene er fine", "Romerne 8 sto der", "Vi leser vers 5 på nytt",
+    "Josva kapittel 99, vers 1", "Det var 3 til 400 mennesker der", "Peter 3 og Daniel 4", "I boka, kapittel 3, vers 2"]) assert.deepEqual(steder(t), [], t);
+});
+
+test("ordlisten har plass i motoren", () => { const k = bibel().KIRKEORD; assert.ok(k.length <= 32); assert.equal(new Set(k).size, k.length); });
+
+test("bare ord fra listen og bibelsteder lånes fra kontrollen", () => {
+  const { c } = engine(), w = t => t.split(" ").filter(Boolean).map(x => ({ t: x.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ""), w: x }));
+  vm.runInContext('list = new Set(["josva", "betania"])', c);
+  const f = (a, b, før = "") => JSON.parse(JSON.stringify(c.borrow(w(a), w(b), w(før))));
+  assert.deepEqual(f("vi skal til Josfa, kapittel 1", "vi skal til Josva kapittel 1"), [{ at: 3, n: 1, words: ["Josva"] }]);
+  assert.deepEqual(f("han sa til dem", "han så til dem"), []);
+  assert.deepEqual(f("dette er slutt", "dette er slutt Romerbrevet 8 vers 28"), [{ at: 3, n: 0, words: ["Romerbrevet", "8", "vers", "28"] }]);
+  assert.deepEqual(f("kom hit", "Betania kom hit", "i Betania"), []);
+});
+
+test("bibelsteder får riktig bok på andre språk", { skip }, async () => {
+  const en = await translator("nben");
+  for (const [no, vil] of [["Det står i 5. Mosebok 6,4.", "Deuteronomy 6:4"], ["Vi skal til Josva 1,1–9.", "Joshua 1:1-9"], ["Les Jakobs brev 1,5 i dag.", "James 1:5"], ["Vi leser Salme 23 sammen.", "Psalm 23"]]) assert.ok((await en(no)).replace("–", "-").includes(vil), no);
+  const ar = await translator("nben", "enar"); assert.match(await ar("Vi leser fra Job 3,5 i dag."), /أيوب/);
+  const pl = await translator("nben", "enpl"); assert.match(await pl("Vi leser fra Job 3,5 i dag."), /Hioba/);
+});
+
+test("bibelsteder blir like når ordene kommer litt etter litt", () => {
+  const { references } = bibel(), ord = "Vi skal til Josfa, kapittel 1, vers 1, til og med 9, om vi leser. I dag ser vi på første Mosebok kapittel 12, vers 3. Paulus skriver i Romerbrevet 8, 28. Teksten står i Salme 23. Vi finner det i Matteus 5, vers 3-12. Han siterer 5. Mosebok 6, vers 4. Slutt på det hele nå".split(" ");
+  const vil = "Vi skal til Josva 1,1–9, om vi leser. I dag ser vi på 1. Mosebok 12,3. Paulus skriver i Romerbrevet 8,28. Teksten står i Salme 23. Vi finner det i Matteus 5,3–12. Han siterer 5. Mosebok 6,4. Slutt på det hele nå";
+  for (const n of [1, 2, 3, 5, 7, 11, ord.length]) for (const bak of [16, 17, 19, 22]) {
+    const w = [];
+    for (let i = 0; i < ord.length; i += n) { const f = w.length; for (const o of ord.slice(i, i + n)) w.push({ raw: o, text: o }); references(w, Math.max(0, f - bak)); }
+    assert.equal(w.map(x => x.text).filter(Boolean).join(" "), vil, `${n} om gangen, ${bak} tilbake`);
+  }
 });

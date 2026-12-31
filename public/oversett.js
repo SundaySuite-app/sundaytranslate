@@ -1,14 +1,46 @@
 "use strict";
 // Oversetter i egen tråd med Firefox sin motor (Bergamot): norsk -> engelsk -> valgt språk. Ingenting sendes ut av mobilen.
 importScripts("/o/bergamot.js");
-let b, service, models = [];
+let b, service, models = [], lang = "";
 const CONFIG = "beam-size: 1\nnormalize: 1.0\nword-penalty: 0\nmax-length-break: 128\nmini-batch-words: 1024\nworkspace: 8\nmax-length-factor: 2.0\nskip-cost: true\ncpu-threads: 0\nquiet: true\nquiet-translation: true\ngemm-precision: int8shiftAlphaAll\nalignment: soft\n";
 // Ord den norske modellen bommer på, byttet med ord den kan. Hvert bytte er prøvd.
 const SWAPS = [[/\blovsynge(r?)(?![\p{L}])/giu, "lovprise$1"], [/\blovsang (?=Gud|Herren|Jesus)/giu, "lovpriste "], [/\bklokka\b/giu, "klokken"], [/\bkonfirmantene\b/giu, "ungdommene som skal konfirmeres"],
   [/\b(er|av|Guds|hans|din|en) nådde(?!\p{L})/giu, "$1 nåde"]];
-const before = t => SWAPS.reduce((s, [a, c]) => s.replace(a, c), t);
+// A-former: motoren kan «vandret», men gjør «har vandra» til «undancing». Etter «å» og «skal» er det infinitiv («å vandra» -> «å vandre»).
+// NOUN er former som også er substantiv («vitna», «minna»), og rettes bare rett etter har, er, vi og lignende.
+const VERB = "vandr vandl forvandl elsk åpn lukk vent våkn hent saml handl endr forandr undr velsign salv angr sørg kjemp skad dans leit trøst oppmuntr bekymr ønsk smak dann hvisk knytt utfordr tvil fornekt forakt åpenbar hedr feir drukn knus klapp jubl rist sikr trygg vokt kast slutt start flytt";
+const NOUN = "ofr vitn merk arv ramm hindr minn klag plag styrk land tru synd";
+const form = (list, lead) => new RegExp(`(?<!\\p{L})(${lead})(${list.replaceAll(" ", "|")})a(?!\\p{L})`, "giu");
+const INF = "(?:å|skal|skulle|vil|ville|kan|kunne|må|måtte|bør|burde|får|få)(?: (?:ikke|også|alltid|aldri|bare|vi|jeg|du|han|hun|dere))* ";
+const PAST = "(?:har|hadde|er|var|bli|blir|ble|blitt|jeg|vi|du|han|hun|dere)(?: (?:ikke|også|alltid|aldri|bare|selv|vi|jeg|du|han|hun|dere))* ";
+SWAPS.push([form(`${VERB} ${NOUN}`, INF), "$1$2e"], [form(VERB, ""), "$1$2et"], [form(NOUN, PAST), "$1$2et"],
+  [/(?<!\p{L})(t)rua(?!\p{L})/giu, "$1roen"], [/(?<!\p{L})(k)j[ei]rka(?!\p{L})/giu, "$1irken"], [/(?<!\p{L})(p)reika(?!\p{L})/giu, "$1rekenen"], [/(?<!\p{L})(omfa)mna(?!\p{L})/giu, "$1vnet"],
+  [/(?<!\p{L})(ær|sjel|synd|pins|salm|verd)a(?!\p{L})/giu, "$1en"]);
+const before = t => SWAPS.reduce((s, [a, c]) => s.replace(a, c), places(t));
 // «klokken sju» blir gjerne «seven a.m.» selv om ingen har sagt noe om morgen.
+// Bibelsteder får det engelske navnet før oversettelsen. Uten det ble alle fem Mosebøkene til «Genesis».
+const BOOKS = { "1. Mosebok": "Genesis", "2. Mosebok": "Exodus", "3. Mosebok": "Leviticus", "4. Mosebok": "Numbers", "5. Mosebok": "Deuteronomy", "Josva": "Joshua", "Dommerne": "Judges", "Rut": "Ruth",
+  "1. Samuelsbok": "1 Samuel", "2. Samuelsbok": "2 Samuel", "1. Kongebok": "1 Kings", "2. Kongebok": "2 Kings", "1. Krønikebok": "1 Chronicles", "2. Krønikebok": "2 Chronicles", "Esra": "Ezra", "Nehemja": "Nehemiah",
+  "Ester": "Esther", "Job": "Job", "Salme": "Psalm", "Ordspråkene": "Proverbs", "Forkynneren": "Ecclesiastes", "Høysangen": "Song of Solomon", "Jesaja": "Isaiah", "Jeremia": "Jeremiah", "Klagesangene": "Lamentations",
+  "Esekiel": "Ezekiel", "Daniel": "Daniel", "Hosea": "Hosea", "Joel": "Joel", "Amos": "Amos", "Jona": "Jonah", "Mika": "Micah", "Nahum": "Nahum", "Habakkuk": "Habakkuk", "Sefanja": "Zephaniah", "Haggai": "Haggai",
+  "Sakarja": "Zechariah", "Malaki": "Malachi", "Matteus": "Matthew", "Markus": "Mark", "Lukas": "Luke", "Johannes": "John", "Apostlenes gjerninger": "Acts", "Romerbrevet": "Romans", "1. Korinterbrev": "1 Corinthians",
+  "2. Korinterbrev": "2 Corinthians", "Galaterbrevet": "Galatians", "Efeserbrevet": "Ephesians", "Filipperbrevet": "Philippians", "Kolosserbrevet": "Colossians", "1. Tessalonikerbrev": "1 Thessalonians",
+  "2. Tessalonikerbrev": "2 Thessalonians", "1. Timoteusbrev": "1 Timothy", "2. Timoteusbrev": "2 Timothy", "Titus": "Titus", "Hebreerbrevet": "Hebrews", "Jakobs brev": "James", "1. Petersbrev": "1 Peter",
+  "2. Petersbrev": "2 Peter", "1. Johannesbrev": "1 John", "2. Johannesbrev": "2 John", "3. Johannesbrev": "3 John", "Johannes' åpenbaring": "Revelation" };
+const PLACE = new RegExp(`(?<![\\p{L}\\d])(${Object.keys(BOOKS).sort((a, b) => b.length - a.length).join("|").replaceAll(".", "\\.")}) (\\d{1,3})(?:,(\\d{1,3}(?:–\\d{1,3})?))?(?![\\d])`, "gu");
+const places = t => t.replace(PLACE, (_, b, c, v) => `${BOOKS[b]} ${c}${v ? ":" + v : ""}`);
 const between = (en, no) => /morgen|formiddag|natt/i.test(no) ? en : en.replace(/ ?\b[ap]\.m\.(?=,| )/g, " o'clock").replace(/ ?\b[ap]\.m\.$/, " o'clock.");
+
+// Boknavn motoren bommer på, rettet til navnet i bibelen på språket. Gjelder bare rett foran kapittel og vers.
+const NAMES = {
+  uk: "Однівання|Отвенення|Озброєн\\p{L}*|Озв\\p{L}*(?:['’]\\p{L}+)?=Об'явлення; Ламентації|нажертях|плаки|Пожалки=Плач Єремії; Хосе|осеї=Осії; Хаггая=Аггея; Хабаккука|Гаваккуні=Авакума; суддів=Суддів; Йоу=Йова; Солунів|Селонянам|Сесалонам|Седонам=Солунян; Заффанії=Софонії; Галтян=Галатів; Джошуа=Ісус Навин",
+  pl: "pracy|Pracy|pracę|Job=Hioba; \\S*\uFFFD\\S*=Ozeasza; Amos=Amosa; Habakku=Habakuka; Haggai=Aggeusza; Malachii=Malachiasza; Króla=Królewska; Powtórzonej=Powtórzonego Prawa",
+  es: "Juestos=Jueces; Hoséah=Oseas; Nahús=Nahúm; Esther=Ester",
+  ar: "جوشوا=يشوع; الوظيفة|العمل|وظيفة=أيوب; الأرقام|أرقام=العدد; سجلات|السجلات=أخبار الأيام; الكنسية=الجامعة; أغنية سليمان=نشيد الأنشاد; الفهدان|الرفق=مراثي إرميا; Hoseah=هوشع; جويل=يوئيل; جونا=يونان; ميكا=ميخا; Habakkuk=حبقوق; Zephaniah=صفنيا; زكاية=زكريا; ماثيو=متى; مارك=مرقس; تيموثي=تيموثاوس; تيتوس=تيطس; جيمس=يعقوب; بيتر=بطرس; روث=راعوث; إستر=أستير; أعمال=أعمال الرسل",
+  fa: "Exodus=خروج; شماره|اعداد=اعداد; جاشوا=یوشع; روث=روت; پادشاه=پادشاهان; Nehemiah=نحمیا; Job|شغل=ایوب; مزامیرم=مزامیر; ضرب المثل های|ضرب المثل=امثال; Ecclesiastes=جامعه; آهنگ سلیمان=غزل غزل‌ها; لاحش|لطاقات|عطش=مراثی; هوسه=هوشع; جوئل=یوئیل; آموس=عاموس; میکا=میکاه; هابکوک=حبقوق; زفانیا=صفنیا; هاگای|Haggai=حجی; مالاکی=ملاکی; متیو=متی; مارک|Mark=مرقس; لوک=لوقا; جان=یوحنا; تیموتی=تیموتائوس; تیتوس=تیطس; جیمز=یعقوب; تسالونیان|Thessalonians=تسالونیکیان",
+};
+const FIXES = Object.fromEntries(Object.entries(NAMES).map(([l, t]) => [l, t.split("; ").map(p => { const [bad, good] = p.split("="); return [new RegExp(`(?<![\\p{L}])(?:${bad})(?= \\d{1,3}(?::\\d|(?!\\d)))`, "gu"), good]; })]));
+const after = (t, no) => FIXES[lang] && no.search(PLACE) >= 0 ? FIXES[lang].reduce((s, [a, c]) => s.replace(a, c), t) : t;
 
 function memory(bytes, align) { const m = new b.AlignedMemory(bytes.length, align); m.getByteArrayView().set(bytes); return m; }
 function load({ pair, buf }) {
@@ -30,7 +62,7 @@ function translate(text) {
   let t = before(text.trim());
   if (!t) return "";
   models.forEach((m, i) => { t = run(m, t); if (!i) t = between(t, text); });
-  return t;
+  return after(t, text);
 }
 onmessage = async e => {
   const m = e.data;
@@ -40,7 +72,7 @@ onmessage = async e => {
         const mod = loadBergamot({ INITIAL_MEMORY: 16777216, print() {}, printErr() {}, onAbort: () => rej(new Error("oversetteren startet ikke")), wasmBinary: m.wasm, onRuntimeInitialized: () => setTimeout(() => res(mod), 0) });
       });
       service = new b.BlockingService({ cacheSize: 0 });
-      models = m.models.map(load);
+      lang = m.models.at(-1).pair.slice(2); models = m.models.map(load);
       m.models.length = 0;
       translate("Hei.");
       postMessage({ type: "ready" });

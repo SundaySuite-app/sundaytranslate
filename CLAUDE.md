@@ -9,7 +9,8 @@ Den gamle appen (tolk, assistert lytting, økter) er erstattet. Siste versjon av
 
 - `public/index.html`, `public/app.js` — skjermene, mikrofonen, teksten og lagring på mobilen.
 - `public/engine.js` — kjører i en worker. Tre lesninger av samme lyd: A (beam 4, hele setninger) er den ferdige teksten,
-  B (beam 1) er kontroll, og ord der A og B er uenige blir gule. S er den foreløpige teksten.
+  B (beam 2, med ordliste) er kontroll: ord der A og B er uenige blir gule, og A låner kirkeord fra B. S er den foreløpige teksten.
+- `public/bibel.js` — ordlisten (høyst 32 ord) og reglene som kjenner igjen bibelsteder. Se ADR-004 før listen endres.
 - `public/helper.js` — tråder, fra tinyasr.
 - `public/oversett.js` — egen worker: norsk → engelsk → valgt språk. Har noen få ordbytter (`SWAPS`) for ord modellen bommer på.
 - `public/o/` — Bergamot uendret fra Firefox, og én fil per språkpar. Språkfilene er ikke i git: `npm run sprak` henter dem fra Mozilla
