@@ -63,6 +63,14 @@ test("oversetteren kan kirkeord", { skip }, async () => {
   assert.equal(await t("  "), "");
 });
 
+test("a-former blir forstått", { skip }, async () => {
+  const t = await translator("nben");
+  for (const [no, en] of [["Jødefolket har vandra i ørkenen i 40 år, og nå skal de inn i landet.", /walk|wander/i], ["Vi skal vandra i lyset.", /walk in the light/i], ["Gud har elska oss først.", /loved us/i], ["David ble salva til konge.", /anointed/i],
+    ["Har du merka det?", /noticed/i], ["Gud skal ha æra.", /glory|honou?r/i], ["Trua på Gud er sterk.", /^Faith/], ["Han ble trua på livet.", /threat/i], ["Kjerka er full.", /church/i], ["Vi har synda mot deg.", /sinned/i], ["Synda skiller oss fra Gud.", /sin /i]]) assert.match(await t(no), en, no);
+  // substantiv med samme form skal stå i fred
+  for (const [no, en] of [["Vi husker minna fra krigen.", /memor/i], ["Plaga kom over Egypt.", /plague/i], ["Barna og jenta gikk hjem.", /(children|kids).*girl/i]]) assert.match(await t(no), en, no);
+});
+
 test("alle språkene gir tekst i riktig skrift", { skip }, async () => {
   for (const [l, re] of [["uk", /[а-яіїє]{4}/i], ["pl", /ł|ą|ę|ś|z/], ["es", /gracia/i], ["ar", /[\u0600-\u06ff]{4}/], ["fa", /[\u0600-\u06ff]{4}/]]) assert.match(await (await translator("nben", "en" + l))("Vi er frelst av nåde."), re, l);
 });

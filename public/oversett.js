@@ -6,6 +6,16 @@ const CONFIG = "beam-size: 1\nnormalize: 1.0\nword-penalty: 0\nmax-length-break:
 // Ord den norske modellen bommer på, byttet med ord den kan. Hvert bytte er prøvd.
 const SWAPS = [[/\blovsynge(r?)(?![\p{L}])/giu, "lovprise$1"], [/\blovsang (?=Gud|Herren|Jesus)/giu, "lovpriste "], [/\bklokka\b/giu, "klokken"], [/\bkonfirmantene\b/giu, "ungdommene som skal konfirmeres"],
   [/\b(er|av|Guds|hans|din|en) nådde(?!\p{L})/giu, "$1 nåde"]];
+// A-former: motoren kan «vandret», men gjør «har vandra» til «undancing». Etter «å» og «skal» er det infinitiv («å vandra» -> «å vandre»).
+// NOUN er former som også er substantiv («vitna», «minna»), og rettes bare rett etter har, er, vi og lignende.
+const VERB = "vandr vandl forvandl elsk åpn lukk vent våkn hent saml handl endr forandr undr velsign salv angr sørg kjemp skad dans leit trøst oppmuntr bekymr ønsk smak dann hvisk knytt utfordr tvil fornekt forakt åpenbar hedr feir drukn knus klapp jubl rist sikr trygg vokt kast slutt start flytt";
+const NOUN = "ofr vitn merk arv ramm hindr minn klag plag styrk land tru synd";
+const form = (list, lead) => new RegExp(`(?<!\\p{L})(${lead})(${list.replaceAll(" ", "|")})a(?!\\p{L})`, "giu");
+const INF = "(?:å|skal|skulle|vil|ville|kan|kunne|må|måtte|bør|burde|får|få)(?: (?:ikke|også|alltid|aldri|bare|vi|jeg|du|han|hun|dere))* ";
+const PAST = "(?:har|hadde|er|var|bli|blir|ble|blitt|jeg|vi|du|han|hun|dere)(?: (?:ikke|også|alltid|aldri|bare|selv|vi|jeg|du|han|hun|dere))* ";
+SWAPS.push([form(`${VERB} ${NOUN}`, INF), "$1$2e"], [form(VERB, ""), "$1$2et"], [form(NOUN, PAST), "$1$2et"],
+  [/(?<!\p{L})(t)rua(?!\p{L})/giu, "$1roen"], [/(?<!\p{L})(k)j[ei]rka(?!\p{L})/giu, "$1irken"], [/(?<!\p{L})(p)reika(?!\p{L})/giu, "$1rekenen"], [/(?<!\p{L})(omfa)mna(?!\p{L})/giu, "$1vnet"],
+  [/(?<!\p{L})(ær|sjel|synd|pins|salm|verd)a(?!\p{L})/giu, "$1en"]);
 const before = t => SWAPS.reduce((s, [a, c]) => s.replace(a, c), places(t));
 // «klokken sju» blir gjerne «seven a.m.» selv om ingen har sagt noe om morgen.
 // Bibelsteder får det engelske navnet før oversettelsen. Uten det ble alle fem Mosebøkene til «Genesis».

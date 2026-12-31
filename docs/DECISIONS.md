@@ -4,6 +4,16 @@ Lightweight ADRs. Newest first.
 
 ---
 
+## ADR-005 — A-former rettes til bokmål før oversettelsen
+
+- **Status:** vedtatt 2026-12-31.
+- **Hvorfor:** motoren gjorde «har vandra» til «undancing», «Kjerka er full» til «The bitch is full» og «Trua på Gud» til «The threat of God».
+- **Hvordan:** en liste over verb og noen få substantiv i `oversett.js`. Bare verb der motoren bommet på a-formen er tatt med.
+  Former som også er substantiv («minna», «plaga») rettes bare etter har, er, vi og lignende.
+- **Kontroll:** 104 setninger fra målematerialet ga nøyaktig samme engelsk som før. Den norske teksten på skjermen endres ikke.
+
+---
+
 ## ADR-004 — Ordliste i kontrollesningen, og bibelsteder skrives kort
 
 - **Status:** vedtatt 2026-12-30.
