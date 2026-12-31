@@ -3,7 +3,7 @@
 // Ferdig tekst vises først når hele setningen er hørt; foreløpig tekst står for seg selv nederst.
 const $ = id => document.getElementById(id);
 const Q = new URLSearchParams(location.search);
-const KEY = "st.siste", NAMES = "st.navn", CACHE = "tinyasr-c2e03f2-norsk2";
+const KEY = "st.siste", CACHE = "tinyasr-c2e03f2-norsk2";
 const MODEL = ["/m/norsk2-1.bin", "/m/norsk2-2.bin"], MODEL_BYTES = 38252288;
 const TKEY = "st.sprak", OCACHE = "oversett-ff3.0", ENGINE_BYTES = 1779342, NBEN_BYTES = 15672887;
 // Språkene er prøvd på norske kirkesetninger. bytes er størrelsen på fila fra engelsk til språket.
@@ -149,7 +149,7 @@ document.addEventListener("visibilitychange", () => {
 // ---- lytting ----
 function event(t) { const l = run ? run.log : notes; if (l.length < 200) l.push(run ? `${clock((Date.now() - run.t0) / 1000)} ${t}` : t); }
 function fresh() {
-  return { t0: Date.now(), fed: 0, heard: 0, busyMs: 0, bytes: 0, lag: 0, maxLag: 0, late: 0, level2: 0, minutes: [], words: [], paras: [], log: notes.splice(0), lang: "", key: Math.random(), sents: [], waiting: 0, trMs: 0, trMax: 0, trN: 0, trBytes: 0, pv: "", pvSent: null, pvOff: false, mic: null, peak: 0, quiet: 0, stopping: false, names: new Map() };
+  return { t0: Date.now(), fed: 0, heard: 0, busyMs: 0, bytes: 0, lag: 0, maxLag: 0, late: 0, level2: 0, minutes: [], words: [], paras: [], log: notes.splice(0), lang: "", key: Math.random(), sents: [], waiting: 0, trMs: 0, trMax: 0, trN: 0, trBytes: 0, pv: "", pvSent: null, pvOff: false, mic: null, peak: 0, quiet: 0, stopping: false, lent: 0 };
 }
 function onChunk(x) {
   if (!run || run.stopping) return;
@@ -186,16 +186,13 @@ async function start(mic = true) {
         return false;
       }
     }
-    const names = $("names").value.trim();
-    local.set(NAMES, names);
     [...$("text").querySelectorAll(".para")].forEach(p => p.remove());
     $("dir").textContent = lang ? LANGS[lang].name : "Norsk";
     $("orig").hidden = !lang; $("trfail").hidden = true; $("nowt").lang = lang || "no";
     $("hint").hidden = false; $("nowt").textContent = ""; $("newest").hidden = true;
     $("stop").disabled = false; $("stop").textContent = "Stopp";
     const r = fresh(); r.mic = m; r.lang = lang;
-    for (const w of names.split(/[\s,;]+/)) if (/^\p{Lu}/u.test(w)) r.names.set(norm(w), w.replace(/[^\p{L}\p{N}-]/gu, ""));
-    worker.postMessage({ type: "start", names });
+    worker.postMessage({ type: "start", church: KIRKEORD });
     run = r; show("listen");
     if (mic) setTimeout(() => checkSilent(r), 2500);
     r.timer = setInterval(tick, 250);
@@ -221,38 +218,57 @@ function tick() {
 
 // ---- tekst ----
 const ENDS = /[.!?…]["»”]?$/;
+// «1.» foran Mosebok avslutter ingen setning. Uten neste ord vet vi det ikke ennå.
+const NUMBERED = /^(mosebok|samuel|konge|krønike|korint|tessalonik|timot|peter|johannes)/i;
+const isEnd = (words, i) => ENDS.test(words[i].raw ?? words[i].text) && !(/^[1-5]\.$/.test(words[i].raw) && (!words[i + 1] || NUMBERED.test(words[i + 1].raw)));
+// Ord lånt fra ordlisten får listens store eller små bokstav, og tegnet som sto der fra før.
+const PROPER = new Map(KIRKEORD.map(w => [norm(w), /brev|bok$/.test(w) ? "" : w]));
+function borrowed(r, f) {
+  const old = f.n ? r.words[f.id + f.n - 1].raw : "", start = !f.id || isEnd(r.words, f.id - 1);
+  const ws = f.text.split(" ").map((w, i) => { const p = PROPER.get(norm(w)); return p && !(i === 0 && start) ? w.replace(/[\p{L}\p{N}-]+/u, p) : w; });
+  let t = ws.join(" ");
+  if (f.n) t = t.replace(/[.,:;!?…]+$/, "") + (/[.,:;!?…]+$/.exec(old)?.[0] || "");
+  if (start) t = t[0].toUpperCase() + t.slice(1);
+  if (f.n) { r.words[f.id].raw = t; for (let i = 1; i < f.n; i++) r.words[f.id + i].raw = ""; return; }
+  // motoren hoppet over ordene: heng dem på ordet ved siden av
+  if (f.at || !r.words[f.id]) r.words[f.id - 1].raw += " " + t; else r.words[f.id].raw = t + " " + r.words[f.id].raw;
+}
 // Nytt avsnitt ved pause etter en setning, eller når avsnittet er blitt langt.
 function group(words, paras = []) {
   const from = paras.length ? paras[paras.length - 1].at(-1) + 1 : 0;
   for (let i = from; i < words.length; i++) {
     const p = paras.at(-1), prev = i && words[i - 1];
-    if (!p || (ENDS.test(prev.text) && (words[i].start - prev.end > 1.2 || p.length > 45))) paras.push([i]); else p.push(i);
+    if (!p || (isEnd(words, i - 1) && (words[i].start - prev.end > 1.2 || p.length > 45))) paras.push([i]); else p.push(i);
   }
   return paras;
 }
 function fill(el, words, ids) {
   el.replaceChildren();
   let mark = null;
-  ids.forEach((id, k) => {
-    const w = words[id], gap = k && !w.join ? " " : "";
+  let k = 0;
+  ids.forEach(id => {
+    const w = words[id]; if (!w.text) return;
+    const gap = k++ && !w.join ? " " : "";
     if (w.unsure) {
       if (!mark) { if (gap) el.append(gap); mark = document.createElement("mark"); el.append(mark); mark.append(w.text); } else mark.append(gap + w.text);
-    } else { mark = null; el.append(gap + w.text); }
+    } else if (w.ref) { mark = null; el.append(gap, Object.assign(document.createElement("b"), { textContent: w.text })); }
+    else { mark = null; el.append(gap + w.text); }
   });
 }
 // Setninger er det som oversettes. Den siste kan vokse til den får punktum, og oversettes da på nytt.
 function sentences(words, sents) {
   const changed = new Set();
   let i = sents.length ? sents.at(-1).to + 1 : 0;
+  if (i && i < words.length && isEnd(words, i - 1)) sents.at(-1).closed = true;
   for (; i < words.length; i++) {
     let q = sents.at(-1);
     if (!q || q.closed) { q = { from: i, to: i, closed: false, tr: null }; sents.push(q); }
-    q.to = i; q.closed = ENDS.test(words[i].text) || q.to - q.from >= 39;
+    q.to = i; q.closed = isEnd(words, i) || q.to - q.from >= 39;
     changed.add(sents.length - 1);
   }
   return changed;
 }
-const join = (words, from, to) => words.slice(from, to + 1).map((w, k) => (k && !w.join ? " " : "") + w.text).join("");
+const join = (words, from, to) => words.slice(from, to + 1).filter(w => w.text).map((w, k) => (k && !w.join ? " " : "") + w.text).join("");
 const within = (r, ids) => r.sents.filter(q => q.from >= ids[0] && q.from <= ids.at(-1));
 // En oversatt setning er gul når minst hvert fjerde ord i den norske var usikkert.
 const shaky = (r, q) => { let n = 0; for (let i = q.from; i <= q.to; i++) if (r.words[i].unsure) n++; return n && n / (q.to - q.from + 1) >= 0.25; };
@@ -276,18 +292,25 @@ function repaint(dirty) {
 }
 const paraOf = (r, id) => r.paras.findIndex(p => p.at(-1) >= id);
 function apply(m) {
-  const r = run, dirty = new Set();
+  const r = run, dirty = new Set(), paint = new Set();
   for (const w of m.words) {
-    const nm = r.names.get(norm(w.text));
-    r.words.push({ text: nm ? w.text.replace(/[\p{L}\p{N}-]+/u, nm) : w.text, start: w.start, end: w.end, join: w.join });
+    r.words.push({ raw: w.text, text: w.text, start: w.start, end: w.end, join: w.join });
   }
+  for (const id of m.unsure) if (r.words[id]) { r.words[id].unsure = true; dirty.add(id); }
+  for (const f of m.fixes) { borrowed(r, f); for (let i = 0; i < f.n; i++) delete r.words[f.id + i].unsure; r.lent++; }
+  const first = Math.min(r.words.length - m.words.length, ...m.unsure, ...m.fixes.map(f => f.id - 1)), changed = r.words.length ? references(r.words, Math.max(0, first - 16)) : [];
+  changed.forEach(i => dirty.add(i));
   if (m.words.length) {
-    const n = r.paras.length; group(r.words, r.paras); for (let i = Math.max(0, n - 1); i < r.paras.length; i++) dirty.add(i);
-    if (r.lang) sentences(r.words, r.sents).forEach(i => { const q = r.sents[i]; r.waiting++; translator.postMessage({ type: "tr", key: r.key, id: i, text: join(r.words, q.from, q.to) }); });
+    const n = r.paras.length; group(r.words, r.paras); for (let i = Math.max(0, n - 1); i < r.paras.length; i++) paint.add(i);
     $("hint").hidden = true;
   }
-  for (const id of m.unsure) if (r.words[id] && !r.names.has(norm(r.words[id].text))) { r.words[id].unsure = true; dirty.add(paraOf(r, id)); }
-  repaint(dirty);
+  if (r.lang) {
+    const again = m.words.length ? sentences(r.words, r.sents) : new Set();
+    for (const id of changed) { const i = r.sents.findIndex(q => q.to >= id); if (i >= 0) again.add(i); }
+    again.forEach(i => { const q = r.sents[i]; r.waiting++; translator.postMessage({ type: "tr", key: r.key, id: i, text: join(r.words, q.from, q.to) }); });
+  }
+  dirty.forEach(id => paint.add(paraOf(r, id)));
+  repaint(paint);
   if (m.preview !== undefined) { r.pv = m.preview; if (r.lang) previewTr(); else $("nowt").textContent = m.preview; }
 }
 // Den foreløpige teksten oversettes bare når forrige er ferdig, så den aldri lager kø for den ferdige.
@@ -343,7 +366,7 @@ function fail(t) {
 // ---- slutt og lagring ----
 function result(state) {
   const r = run, secs = (Date.now() - r.t0) / 1000;
-  return { state, when: new Date(r.t0).toISOString(), secs, fed: r.fed, heard: r.heard, busyMs: r.busyMs, bytes: r.bytes, maxLag: r.maxLag, endLag: r.lag, threads, minutes: r.minutes.map(({ lag, mb, load }) => ({ lag, mb, load })), log: r.log, words: r.words, lang: r.lang, sents: r.sents, trMs: r.trMs, trMax: r.trMax, trN: r.trN, trBytes: r.trBytes, ua: navigator.userAgent };
+  return { state, when: new Date(r.t0).toISOString(), secs, fed: r.fed, heard: r.heard, busyMs: r.busyMs, bytes: r.bytes, maxLag: r.maxLag, endLag: r.lag, threads, minutes: r.minutes.map(({ lag, mb, load }) => ({ lag, mb, load })), log: r.log, words: r.words, lang: r.lang, sents: r.sents, lent: r.lent, trMs: r.trMs, trMax: r.trMax, trN: r.trN, trBytes: r.trBytes, ua: navigator.userAgent };
 }
 function save(state = "avbrutt") { if (run) { run.saved = Date.now(); if (run.words.length || state !== "avbrutt") local.set(KEY, JSON.stringify(result(state))); } }
 function stop() {
@@ -358,23 +381,25 @@ function end(state) {
   results(last);
   if (state === "feil") { $("all").prepend(Object.assign(document.createElement("div"), { className: "note", textContent: "Lyttingen stoppet av en feil. Teksten fram til da er tatt vare på.", style: "font-family:system-ui" })); }
 }
+const mentioned = r => [...new Set(r.words.map(w => w.ref).filter(Boolean))];
 const plain = r => group(r.words).map(p => r.lang ? within(r, p).map(q => q.tr || "").join(" ") : join(r.words, p[0], p.at(-1))).join("\n\n");
 function results(r) {
   show("done"); scrollTo(0, 0);
   const all = $("all"); all.replaceChildren();
   if (!r.words.length) { const p = document.createElement("p"); p.textContent = "Ingen tale ble gjenkjent. Prøv å legge mobilen nærmere."; all.append(p); }
   for (const ids of group(r.words)) { const d = document.createElement("div"); d.className = "para"; paint(d, r, ids); all.append(d); }
+  const refs = mentioned(r); $("refs").hidden = !refs.length; $("reflist").replaceChildren(...refs.flatMap((t, i) => [i ? "; " : "", Object.assign(document.createElement("span"), { textContent: t, style: "white-space:nowrap" })]));
   $("orig2").hidden = !r.lang || !r.words.length;
   $("copy").textContent = "Kopier teksten"; $("diag").textContent = "Kopier med måletall"; $("copy").hidden = !r.words.length;
 }
 const report = r => [
   "SundayTranslate " + r.when, "Status: " + r.state, "Lyttet: " + clock(r.secs), `Lyd mottatt: ${Math.round(Math.min(1, r.fed / Math.max(1, r.secs)) * 100)} %`,
   `Lengst etter: ${no(r.maxLag)} s`, `Etter ved slutt: ${no(r.endLag)} s`, `Arbeid per sekund lyd: ${no(r.busyMs / 1000 / Math.max(1, r.heard), 2)} s`, `Minne i motoren: ${Math.round(r.bytes / 1048576)} MB`,
-  `Ord: ${r.words.length}, usikre: ${r.words.filter(w => w.unsure).length}`, "Tråder: " + r.threads,
+  `Ord: ${r.words.filter(w => w.text).length}, usikre: ${r.words.filter(w => w.text && w.unsure).length}, fra ordlisten: ${r.lent || 0}`, `Bibelsteder: ${mentioned(r).join("; ") || "ingen"}`, "Tråder: " + r.threads,
   r.lang ? `Oversatt til: ${r.lang}, ${r.trN} setninger, snitt ${Math.round(r.trMs / Math.max(1, r.trN))} ms, lengst ${Math.round(r.trMax)} ms, minne ${Math.round(r.trBytes / 1048576)} MB` : "Oversatt til: ingen", "Nettleser: " + r.ua, "",
   "Per minutt (etter / arbeid / minne):", ...r.minutes.map((m, i) => `${i + 1}: ${no(m.lag)} s / ${no(m.load, 2)} / ${m.mb} MB`), "",
   "Hendelser:", ...(r.log.length ? r.log : ["ingen"]), "", "Tekst ([usikre ord] i klammer):",
-  group(r.words).map(p => p.map(id => r.words[id].unsure ? `[${r.words[id].text}]` : r.words[id].text).join(" ")).join("\n\n"),
+  group(r.words).map(p => p.filter(id => r.words[id].text).map(id => r.words[id].unsure ? `[${r.words[id].text}]` : r.words[id].text).join(" ")).join("\n\n"),
   ...(r.lang ? ["", "Oversettelse:", plain(r)] : []),
 ].join("\n");
 async function copy(btn, text) {
@@ -394,7 +419,7 @@ for (const [k, v] of Object.entries(LANGS)) $("lang").append(Object.assign(docum
 $("lang").value = LANGS[local.get(TKEY)] ? local.get(TKEY) : "";
 function original(on) { const b = $("text"), atEnd = b.scrollTop + b.clientHeight >= b.scrollHeight - 60; document.body.classList.toggle("showorig", on); if (atEnd) b.scrollTop = b.scrollHeight; for (const id of ["orig", "orig2"]) { $(id).textContent = on ? "Skjul norsk" : "Vis norsk"; $(id).setAttribute("aria-pressed", on); } }
 $("orig").onclick = $("orig2").onclick = () => original(!document.body.classList.contains("showorig"));
-$("names").value = local.get(NAMES) || "";
+local.del("st.navn");  // navnefeltet er borte
 try {
   last = JSON.parse(local.get(KEY));
   if (last && last.words) { $("oldBtn").hidden = false; if (last.state === "avbrutt") message(`Forrige lytting ble avbrutt etter ${clock(last.secs)}. Teksten er tatt vare på.`); } else last = null;

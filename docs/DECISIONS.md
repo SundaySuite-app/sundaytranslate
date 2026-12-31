@@ -4,6 +4,24 @@ Lightweight ADRs. Newest first.
 
 ---
 
+## ADR-004 — Ordliste i kontrollesningen, og bibelsteder skrives kort
+
+- **Status:** vedtatt 2026-12-30.
+- **Ordlisten (`KIRKEORD`) brukes bare i lesning B.** Brukt på den ferdige teksten (A) ga den 0,9 prosentpoeng flere feil ord i vanlig preken
+  (snitt av seks forskyvninger). Nå låner A bare listeord og bibelsteder fra B, og prekenen er uendret innenfor målestøyen.
+- **Målt på syntetisk stemme:** bibelbøker riktig 21 → 24 av 26 i ren lyd og 13 → 18 av 26 med støy. Navn 30 → 34 av 39 og 20 → 22 av 39.
+  Vanlige setninger og feller («Barna spilte») er uendret.
+- **Prisen:** B går fra beam 1 til 2 (ca. 8 % mer arbeid i B). Færre ord blir gule (7 % mot 9 %), og de fanger 27 % av feilene mot 38 % før.
+- **Høyst 32 ord,** motoren tar ikke flere. 170 ord var ikke bedre. Ord som ligner starten på vanlige ord må ut («Barnabas»).
+- **Minnet:** på treg mobil samlet den foreløpige lesningen (S) stadig lengre setninger, og minnet vokste til over 300 MB. Gjaldt også før ordlisten.
+  Nå begynner S på nytt etter 20 sekunder uten en avsluttet setning.
+- **Bibelsteder** finnes med regler (`public/bibel.js`), ikke av modellen. Boka kan være hørt litt feil når det står kapittel og vers etterpå.
+  Hører motoren feil tall, blir stedet feil. Obadja, Filemon og Judas (ett kapittel) er ikke med.
+- **Oversettelse:** boka settes til engelsk navn før motoren, ellers ble alle Mosebøkene til «Genesis». Faste feil i boknavn rettes etterpå
+  (`NAMES` i `oversett.js`). Navnene er ikke vurdert av morsmålsbrukere.
+
+---
+
 ## ADR-003 — Oversettelse på mobilen med Firefox sin motor
 
 - **Status:** vedtatt 2026-12-30.

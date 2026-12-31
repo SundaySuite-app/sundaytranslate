@@ -2,7 +2,7 @@
 
 Skriver norsk tale som tekst på din egen mobil, på norsk eller oversatt til engelsk, ukrainsk, polsk, spansk, arabisk eller persisk: [translate.sundaysuite.app](https://translate.sundaysuite.app).
 
-Alt skjer på mobilen. Lyden lagres ikke, og verken lyd eller tekst sendes noe sted. Ord appen er usikker på, blir gule.
+Alt skjer på mobilen. Lyden lagres ikke, og verken lyd eller tekst sendes noe sted. Ord appen er usikker på, blir gule. Bibelsteder som blir nevnt, skrives kort («Josva 1,1–9») og samles i en liste til slutt.
 
 ## Lisenser
 
