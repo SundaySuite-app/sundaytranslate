@@ -4,7 +4,24 @@ importScripts("/o/bergamot.js");
 let b, service, models = [], lang = "";
 const CONFIG = "beam-size: 1\nnormalize: 1.0\nword-penalty: 0\nmax-length-break: 128\nmini-batch-words: 1024\nworkspace: 8\nmax-length-factor: 2.0\nskip-cost: true\ncpu-threads: 0\nquiet: true\nquiet-translation: true\ngemm-precision: int8shiftAlphaAll\nalignment: soft\n";
 // Ord den norske modellen bommer på, byttet med ord den kan. Hvert bytte er prøvd.
-const SWAPS = [[/\blovsynge(r?)(?![\p{L}])/giu, "lovprise$1"], [/\blovsang (?=Gud|Herren|Jesus)/giu, "lovpriste "], [/\bklokka\b/giu, "klokken"], [/\bkonfirmantene\b/giu, "ungdommene som skal konfirmeres"],
+// stor: stor forbokstav beholdes.
+const stor = t => m => m[0] === m[0].toLowerCase() ? t : t[0].toUpperCase() + t.slice(1);
+const KIRKE = [
+  // «Kristus er oppstanden» ble «Christ is the uprising». De to faste svarene får «risen», resten «gjenoppstått».
+  [/(?<!\p{L})(Kristus er) oppstanden(?!\p{L}| fra)/giu, "$1 oppstått"], [/(?<!\p{L})(han) er (?:sannelig|virkelig) oppstanden(?!\p{L}| fra)/giu, "$1 har sannelig stått opp"],
+  [/(?<!\p{L})oppstanden(?= fra de døde)/giu, stor("oppstått")], [/(?<!\p{L})(er|sannelig|virkelig) oppstanden(?!\p{L}| (?:i|mot|som)(?!\p{L}))/giu, "$1 gjenoppstått"],
+  [/(?<!\p{L})(til) nattverd(?:en)?(?!\p{L})/giu, "$1 kommunion"],
+  [/(?<!\p{L})takkofferet(?!\p{L})/giu, stor("offergaven")], [/(?<!\p{L})takkofferene(?!\p{L})/giu, stor("offergavene")], [/(?<!\p{L})takkoffer(?!\p{L})/giu, stor("offergaver")],
+  [/(?<!\p{L})skriftemål(?!\p{L})/giu, stor("syndsbekjennelse")], [/(?<!\p{L})bedehus(?=et(?!\p{L})|(?!\p{L}))/giu, stor("bønnehus")],
+  [/(?<!\p{L})lyser (?=velsignelsen)/giu, stor("gir ")], [/(?<!\p{L})lyste (?=velsignelsen)/giu, stor("ga ")],
+];
+// A-former som også er noe annet. Ordene rundt avgjør: «er trua som» er troen, «de trua» er truet, «presten preika» er prekte.
+const AFORM = [
+  [/(?<!\p{L})((?:er|var) (?:trua|synda|styrka|landa))(?= (?:som|vår|mi|di|hans|hennes|deres)(?!\p{L}))/giu, m => m.replace(/trua$/i, "troen").replace(/synda$/i, "synden").replace(/styrka$/i, "styrken").replace(/landa$/i, "landene")],
+  [/(?<=(?<!\p{L})(?:de|\p{L}{3,}ene) )trua(?!\p{L}| (?:hans|hennes|deres|vår|sin|på (?:Gud|Jesus|Herren|Kristus))(?!\p{L}))/giu, "truet"],
+  [/(?<=(?:(?:^|[.!?] |(?<!\p{L})(?:og|men|så|som|da) )(?:jeg|du|han|hun|vi|de|dere)|(?<!\p{L})(?:presten|pastoren|har|hadde)) )preika(?!\p{L}| (?:var|er|ble|hans|hennes|din|di|vår|sin)(?!\p{L}))/giu, "prekte"],
+];
+const SWAPS = [...KIRKE, ...AFORM, [/\blovsynge(r?)(?![\p{L}])/giu, "lovprise$1"], [/\blovsang (?=Gud|Herren|Jesus)/giu, "lovpriste "], [/\bklokka\b/giu, "klokken"], [/\bkonfirmantene\b/giu, stor("ungdommene som skal konfirmeres")],
   [/\b(er|av|Guds|hans|din|en) nådde(?!\p{L})/giu, "$1 nåde"]];
 // A-former: motoren kan «vandret», men gjør «har vandra» til «undancing». Etter «å» og «skal» er det infinitiv («å vandra» -> «å vandre»).
 // NOUN er former som også er substantiv («vitna», «minna»), og rettes bare rett etter har, er, vi og lignende.
@@ -26,9 +43,21 @@ const BOOKS = { "1. Mosebok": "Genesis", "2. Mosebok": "Exodus", "3. Mosebok": "
   "Sakarja": "Zechariah", "Malaki": "Malachi", "Matteus": "Matthew", "Markus": "Mark", "Lukas": "Luke", "Johannes": "John", "Apostlenes gjerninger": "Acts", "Romerbrevet": "Romans", "1. Korinterbrev": "1 Corinthians",
   "2. Korinterbrev": "2 Corinthians", "Galaterbrevet": "Galatians", "Efeserbrevet": "Ephesians", "Filipperbrevet": "Philippians", "Kolosserbrevet": "Colossians", "1. Tessalonikerbrev": "1 Thessalonians",
   "2. Tessalonikerbrev": "2 Thessalonians", "1. Timoteusbrev": "1 Timothy", "2. Timoteusbrev": "2 Timothy", "Titus": "Titus", "Hebreerbrevet": "Hebrews", "Jakobs brev": "James", "1. Petersbrev": "1 Peter",
-  "2. Petersbrev": "2 Peter", "1. Johannesbrev": "1 John", "2. Johannesbrev": "2 John", "3. Johannesbrev": "3 John", "Johannes' åpenbaring": "Revelation" };
+  "2. Petersbrev": "2 Peter", "1. Johannesbrev": "1 John", "2. Johannesbrev": "2 John", "3. Johannesbrev": "3 John", "Johannes' åpenbaring": "Revelation",
+  "Obadja": "Obadiah", "Filemon": "Philemon", "Judas": "Jude" };
 const PLACE = new RegExp(`(?<![\\p{L}\\d])(${Object.keys(BOOKS).sort((a, b) => b.length - a.length).join("|").replaceAll(".", "\\.")}) (\\d{1,3})(?:,(\\d{1,3}(?:–\\d{1,3})?))?(?![\\d])`, "gu");
-const places = t => t.replace(PLACE, (_, b, c, v) => `${BOOKS[b]} ${c}${v ? ":" + v : ""}`);
+// Joel og Malaki har annen kapittelinndeling på engelsk: Joel 3 er 2:28–32 og Joel 4 er 3, Malaki 3,19–24 er 4:1–6.
+function vers(b, c, v) {
+  if (b === "Joel" && c === "4") c = "3";
+  else if (b === "Joel" && c === "3") return "2:" + (v ? v.replace(/\d+/g, n => Number(n) + 27) : "28–32");
+  else if (b === "Malaki" && c === "3" && v) {
+    const [a, z = a] = v.split("–").map(Number);
+    if (a >= 19) return "4:" + v.replace(/\d+/g, n => n - 18);
+    if (z >= 19) return `3:${a}–4:${z - 18}`;
+  }
+  return c + (v ? ":" + v : "");
+}
+const places = t => t.replace(PLACE, (_, b, c, v) => `${BOOKS[b]} ${vers(b, c, v)}`);
 const between = (en, no) => /morgen|formiddag|natt/i.test(no) ? en : en.replace(/ ?\b[ap]\.m\.(?=,| )/g, " o'clock").replace(/ ?\b[ap]\.m\.$/, " o'clock.");
 
 // Boknavn motoren bommer på, rettet til navnet i bibelen på språket. Gjelder bare rett foran kapittel og vers.
