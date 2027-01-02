@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="no">
+<html lang="nb">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -20,6 +20,7 @@ button,select{font:inherit}
 button{font-size:20px;font-weight:700;min-height:60px;border-radius:30px;border:2px solid #7fadb1;background:transparent;color:#f1f8f7;cursor:pointer;padding:0 20px}
 button.go{background:#ebb84b;border-color:#ebb84b;color:#0a2f35}
 button.big{min-height:84px;border-radius:42px;font-size:26px}
+.note button.plain{color:inherit;display:block}
 button.plain{border:0;min-height:48px;font-size:17px;text-decoration:underline;text-underline-offset:4px;align-self:flex-start;padding:0}
 button:focus-visible,select:focus-visible{outline:3px solid #fff;outline-offset:3px}
 label{font-size:17px;font-weight:600;display:block;margin-bottom:8px}
@@ -68,11 +69,13 @@ mark{background:#6b5a22;color:#fff;border-radius:4px;padding:0 .12em;box-shadow:
     <p>Det skjer bare første gang du bruker språket. Bruk gjerne wifi.</p>
     <div class="bar"><i id="dl"></i></div>
     <p id="dlt" role="status"></p>
+    <button id="cancel" class="plain">Avbryt</button>
   </div>
 </section>
 <section id="listen" hidden>
   <div class="top"><span id="dir">Norsk</span><span class="tools"><button id="orig" class="word" aria-pressed="false" hidden>Vis norsk</button><button id="less" aria-label="Mindre tekst" style="font-size:18px">A</button><button id="more" aria-label="Større tekst" style="font-size:28px">A</button></span></div>
   <div id="trfail" class="note" role="alert" style="margin:4px 24px 0" hidden>Oversettelsen stoppet. Teksten vises på norsk.</div>
+  <div id="mikfeil" class="note" role="alert" style="margin:4px 24px 0" hidden><span id="mikt"></span> <button id="mikgo" class="plain" hidden>Lytt</button></div>
   <div class="textwrap">
     <div id="text" class="final" tabindex="0"><div id="hint" class="hint" style="font-family:system-ui,-apple-system,sans-serif">Ferdig tekst kommer her når en setning er sagt, vanligvis etter 10–20 sekunder. <mark>Gul tekst</mark> er usikker.</div></div>
     <button id="newest" hidden>Til det nyeste</button>
