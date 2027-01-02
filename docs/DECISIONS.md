@@ -4,6 +4,18 @@ Lightweight ADRs. Newest first.
 
 ---
 
+## ADR-006 — Siden sier fra når mikrofonen eller nedlastingen stopper
+
+- **Status:** vedtatt 2027-01-02.
+- **Mikrofonen** bes om i selve trykket på «Lytt», før nedlastingen. Et nei koster ingen nedlasting.
+- **Vakt:** kommer det ingen lyd på tre sekunder, åpnes mikrofonen én gang til. Hjelper ikke det, får brukeren en melding og en «Lytt»-knapp. Teksten beholdes.
+- **Nedlasting:** 20 sekunder uten nye byte, eller 60 sekunder uten at motoren blir klar, gir feilmelding. «Avbryt» stopper alt.
+- **Ingen gjenopptak midt i en fil:** Cloudflare svarer med hele fila på `Range`. Hele filer som alt er hentet, beholdes.
+- **Lager:** `vad.bin` og wasm-filene ligger sammen med modellen. Endres de, må `CACHE` i `app.js` få nytt navn (en test passer på).
+- **Ingen service worker** ennå: selve siden hentes fra nettet hver gang.
+
+---
+
 ## ADR-005 — A-former rettes til bokmål før oversettelsen
 
 - **Status:** vedtatt 2026-12-31.
@@ -11,6 +23,8 @@ Lightweight ADRs. Newest first.
 - **Hvordan:** en liste over verb og noen få substantiv i `oversett.js`. Bare verb der motoren bommet på a-formen er tatt med.
   Former som også er substantiv («minna», «plaga») rettes bare etter har, er, vi og lignende.
 - **Kontroll:** 104 setninger fra målematerialet ga nøyaktig samme engelsk som før. Den norske teksten på skjermen endres ikke.
+- **2027-01-02:** noen former avgjøres nå av ordene rundt («er trua som» = troen, «de trua» = truet, «presten preika» = prekte), og flere kirkeord byttes
+  (oppstanden, til nattverd, takkoffer, skriftemål, lyser velsignelsen, bedehus). Hvert bytte er prøvd mot modellen i testene. Materialet på 104 setninger er ikke kjørt på nytt.
 
 ---
 
@@ -26,7 +40,11 @@ Lightweight ADRs. Newest first.
 - **Minnet:** på treg mobil samlet den foreløpige lesningen (S) stadig lengre setninger, og minnet vokste til over 300 MB. Gjaldt også før ordlisten.
   Nå begynner S på nytt etter 20 sekunder uten en avsluttet setning.
 - **Bibelsteder** finnes med regler (`public/bibel.js`), ikke av modellen. Boka kan være hørt litt feil når det står kapittel og vers etterpå.
-  Hører motoren feil tall, blir stedet feil. Obadja, Filemon og Judas (ett kapittel) er ikke med.
+  Hører motoren feil tall, blir stedet feil.
+- **2027-01-02:** lesetekstformene («hos profeten Jesaja i det 9. kapittel», «første brev til korinterne»), forkortelser og tall over 59 er med.
+  Obadja, Filemon og Judas (ett kapittel) er med, men bare med «vers», og Judas bare som «Judas brev». Nummererte bøker uten «brev/bok»
+  krever nå «kapittel» eller vers, så «første Korinter 13» er ikke lenger nok. Tall etter «synge», «sang» eller «nummer» er salmenummer.
+- **Versinndeling:** Joel og Malaki regnes om til engelsk inndeling i oversettelsen. Salmene regnes ikke om, og mange har ett eller to vers forskjell.
 - **Oversettelse:** boka settes til engelsk navn før motoren, ellers ble alle Mosebøkene til «Genesis». Faste feil i boknavn rettes etterpå
   (`NAMES` i `oversett.js`). Navnene er ikke vurdert av morsmålsbrukere.
 

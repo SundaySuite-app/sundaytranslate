@@ -2,7 +2,14 @@
 
 Skriver norsk tale som tekst på din egen mobil, på norsk eller oversatt til engelsk, ukrainsk, polsk, spansk, arabisk eller persisk: [translate.sundaysuite.app](https://translate.sundaysuite.app).
 
+Trykk «Lytt», gi lov til mikrofonen, og vent mens språket hentes første gang. Stopper mikrofonen underveis, sier siden fra.
+
 Alt skjer på mobilen. Lyden lagres ikke, og verken lyd eller tekst sendes noe sted. Ord appen er usikker på, blir gule. Bibelsteder som blir nevnt, skrives kort («Josva 1,1–9») og samles i en liste til slutt.
+
+## Kjøre lokalt
+
+Node 22 eller nyere. `npm ci`, `npm run sprak` (språkfilene, første gang), `npm run dev` og åpne http://localhost:3140.
+`npm run check` kjører testene.
 
 ## Lisenser
 
