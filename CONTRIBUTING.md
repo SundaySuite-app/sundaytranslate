@@ -7,9 +7,8 @@ do not need to be a developer to make one.
 
 ## The most valuable thing you can do
 
-**Use it for something real and tell us what broke.** The apps send nothing home
-unless you opt in to anonymous telemetry, so when something fails we usually have no
-idea. A two-line bug report is a genuine contribution — open an issue here, or email
+**Use it for something real and tell us what broke.** The app sends nothing home,
+so when something fails we usually have no idea. A two-line bug report is a genuine contribution — open an issue here, or email
 dev@sundaysuite.app if GitHub is not your thing.
 
 ## Ways in
@@ -17,8 +16,8 @@ dev@sundaysuite.app if GitHub is not your thing.
 - **Test & report** — use it on an ordinary Sunday or an ordinary Monday morning, and
   tell us where it stumbled.
 - **Write code** — open an issue to say hello first, then send a pull request.
-- **Translate** — Norwegian Bokmal and Nynorsk are first-class here, and more languages
-  are very welcome. Translation files are friendly territory for a first contribution.
+- **Check the translations** — the app translates with Firefox's models. If you read
+  Ukrainian, Polish, Spanish, Arabic or Persian, tell us which church words come out wrong.
 - **Design** — icons, layouts, the feel of a screen in a dark room.
 - **Improve the docs** — the guides on sundaysuite.app are written for volunteers, not
   developers. If one confused you, that is a bug.

@@ -19,6 +19,7 @@ const show = id => ["start", "load", "listen", "done"].forEach(s => { $(s).hidde
 const no = (v, d = 1) => v.toFixed(d).replace(".", ",");
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const norm = t => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+const dirOf = l => l === "ar" || l === "fa" ? "rtl" : "ltr";
 const local = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} }, del: k => { try { localStorage.removeItem(k); } catch {} } };
 
 let worker = null, threads = 1, run = null, last = null, translator = null, trLang = "", wake = null, size = Number(local.get("st.str")) || 28, busy = false;
@@ -26,24 +27,55 @@ let worker = null, threads = 1, run = null, last = null, translator = null, trLa
 function message(t) { $("msg").textContent = t; $("msg").hidden = !t; }
 
 // ---- motor og modell ----
-async function cached(url, onBytes, name = CACHE) {
+// Kommer det ingen nye byte på 20 sekunder, eller motoren ikke blir klar på et minutt, gir vi opp. «Avbryt» stopper alt med en gang.
+const STILLE_MS = 20000, KLAR_MS = 60000;
+let stopLoad = new AbortController(), asr = null, asrGot = 0, progress = () => {}, trGen = 0;
+const aborted = () => new DOMException("avbrutt", "AbortError");
+const abortable = (p, signal) => new Promise((res, rej) => {
+  const stop = () => rej(aborted());
+  if (signal.aborted) stop(); else signal.addEventListener("abort", stop, { once: true });
+  p.then(res, rej).finally(() => signal.removeEventListener("abort", stop));
+});
+async function download(url, onBytes, signal) {
+  if (signal.aborted) throw aborted();
+  const ac = new AbortController(), stop = () => ac.abort(), parts = [];
+  let timer, stalled = false;
+  const wait = () => { clearTimeout(timer); timer = setTimeout(() => { stalled = true; ac.abort(); }, STILLE_MS); };
+  signal.addEventListener("abort", stop);
+  try {
+    wait();
+    const r = await fetch(url, { signal: ac.signal });
+    if (r.redirected) throw new Error("Fila finnes ikke ennå. Prøv igjen om et minutt.");
+    if (!r.ok) throw new Error(`Nedlastingen stoppet med feil ${r.status}.`);
+    const rd = r.body.getReader();
+    for (;;) { const { done, value } = await rd.read(); if (done) break; wait(); parts.push(value); onBytes(value.length); }
+    return new Blob(parts);
+  } catch (e) { throw stalled ? new Error("Nedlastingen stoppet opp.") : e; }
+  finally { clearTimeout(timer); signal.removeEventListener("abort", stop); }
+}
+async function cached(url, onBytes, signal, name = CACHE) {
   const store = await (self.caches ? caches.open(name).catch(() => null) : null);
   const hit = store && await store.match(url);
   if (hit) { const b = await hit.arrayBuffer(); onBytes(b.byteLength); return b; }
-  const r = await fetch(url);
-  if (r.redirected) throw new Error("Fila finnes ikke ennå. Prøv igjen om et minutt.");
-  if (!r.ok) throw new Error(`Nedlastingen stoppet (${r.status}).`);
-  const rd = r.body.getReader(), parts = [];
-  for (;;) { const { done, value } = await rd.read(); if (done) break; parts.push(value); onBytes(value.length); }
-  const blob = new Blob(parts);
+  const blob = await download(url, onBytes, signal);
   if (store) await store.put(url, new Response(blob)).catch(() => {});  // full lagring: hentes på nytt neste gang
   return blob.arrayBuffer();
 }
 const gunzip = parts => new Response(new Blob(parts).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
-const get = async u => { const r = await fetch(u); if (!r.ok) throw new Error(`Nedlastingen stoppet (${r.status}).`); return r.arrayBuffer(); };
-const pick = async n => { const b = await get(`/m/${n}-relaxed.wasm`); return WebAssembly.validate(b) ? b : get(`/m/${n}.wasm`); };
+// vad.bin og wasm-filene ligger i samme lager som modellen. Endres de, må CACHE få nytt navn.
+const small = (u, signal) => cached(u, () => {}, signal);
+const pick = async (n, signal) => { const b = await small(`/m/${n}-relaxed.wasm`, signal); return WebAssembly.validate(b) ? b : small(`/m/${n}.wasm`, signal); };
+// Venter til en worker melder «ready».
+function ready(w, signal, why) {
+  let timer;
+  return abortable(new Promise((res, rej) => {
+    timer = setTimeout(() => rej(new Error("Klargjøringen tok for lang tid.")), KLAR_MS);
+    w.onerror = e => rej(new Error(e.message || why));
+    w.onmessage = e => { if (e.data.type === "ready") res(e.data); else if (e.data.type === "error") rej(new Error(e.data.text)); };
+  }), signal).finally(() => clearTimeout(timer));
+}
 
-async function boot(lang) {
+async function boot(lang, signal) {
   const needAsr = !worker, needTr = lang && trLang !== lang;
   const total = (needAsr ? MODEL_BYTES : 0) + (needTr ? ENGINE_BYTES + NBEN_BYTES + LANGS[lang].bytes : 0);
   let got = 0;
@@ -54,40 +86,46 @@ async function boot(lang) {
   };
   $("dlh").textContent = lang ? `Henter norsk og ${LANGS[lang].name} til mobilen` : "Henter norsk til mobilen";
   if (!lang) dropTranslator();
-  await Promise.all([needAsr && bootAsr(step), needTr && bootTr(lang, step)]);
+  await abortable(Promise.all([needAsr && loadAsr(step, signal), needTr && bootTr(lang, step, signal)]), signal);
+}
+// Motoren startes bare én gang: et nytt forsøk venter på den som alt er på vei.
+function loadAsr(step, signal) {
+  progress = step;
+  if (asr) { step(asrGot); return asr; }
+  asrGot = 0;
+  const p = asr = bootAsr(n => { asrGot += n; progress(n); }, signal);
+  p.catch(() => { if (asr === p) asr = null; });
+  return p;
 }
 function dropTranslator() { translator?.terminate(); translator = null; trLang = ""; }
-async function bootTr(lang, step) {
+async function bootTr(lang, step, signal) {
   dropTranslator();
-  const pairs = ["nben"].concat(lang === "en" ? [] : ["en" + lang]), names = ["bergamot", ...pairs];
-  const [wasm, ...bufs] = await Promise.all(names.map(async n => gunzip([await cached(`/o/${n}.bin`, step, OCACHE)])));
+  const gen = ++trGen, pairs = ["nben"].concat(lang === "en" ? [] : ["en" + lang]), names = ["bergamot", ...pairs];
+  const [wasm, ...bufs] = await Promise.all(names.map(async n => gunzip([await cached(`/o/${n}.bin`, step, signal, OCACHE)])));
   const w = new Worker("/oversett.js");
   try {
-    await new Promise((res, rej) => {
-      w.onerror = e => rej(new Error(e.message || "oversetteren startet ikke"));
-      w.onmessage = e => { if (e.data.type === "ready") res(); else if (e.data.type === "error") rej(new Error(e.data.text)); };
-      w.postMessage({ type: "init", wasm, models: pairs.map((pair, i) => ({ pair, buf: bufs[i] })) }, [wasm, ...bufs]);
-    });
+    const ok = ready(w, signal, "oversetteren startet ikke");
+    w.postMessage({ type: "init", wasm, models: pairs.map((pair, i) => ({ pair, buf: bufs[i] })) }, [wasm, ...bufs]);
+    await ok;
   } catch (e) { w.terminate(); throw e; }
+  if (gen !== trGen) return w.terminate();  // et nyere forsøk har tatt over
   w.onmessage = onTranslated;
   w.onerror = e => translatorFailed(e.message || "ukjent feil");
   translator = w; trLang = lang;
 }
-async function bootAsr(step) {
+async function bootAsr(step, signal) {
   const isolated = self.crossOriginIsolated && typeof SharedArrayBuffer === "function";
   const want = Math.max(1, Number(Q.get("trader")) || (isolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1));
   const [parts, vadGz, wasm, mt, helper] = await Promise.all([
-    Promise.all(MODEL.map(u => cached(u, step))), get("/m/vad.bin"), pick("tinyasr"),
-    isolated && want > 1 ? pick("tinyasr-mt").catch(() => null) : null, fetch("/helper.js").then(r => r.text()),
+    Promise.all(MODEL.map(u => cached(u, step, signal))), small("/m/vad.bin", signal), pick("tinyasr", signal),
+    isolated && want > 1 ? pick("tinyasr-mt", signal).catch(() => null) : null, download("/helper.js", () => {}, signal).then(b => b.text()),
   ]);
   const [model, vad] = await Promise.all([gunzip(parts), gunzip([vadGz])]);
   const w = new Worker("/engine.js");
   try {
-    await new Promise((res, rej) => {
-      w.onerror = e => rej(new Error(e.message || "motoren startet ikke"));
-      w.onmessage = e => { if (e.data.type === "ready") { threads = e.data.threads; res(); } else if (e.data.type === "error") rej(new Error(e.data.text)); };
-      w.postMessage({ type: "init", wasm, mt, model, vad, helper, threads: want }, [wasm, model, vad].concat(mt ? [mt] : []));
-    });
+    const ok = ready(w, signal, "motoren startet ikke");
+    w.postMessage({ type: "init", wasm, mt, model, vad, helper, threads: want }, [wasm, model, vad].concat(mt ? [mt] : []));
+    threads = (await ok).threads;
   } catch (e) { w.terminate(); throw e; }
   w.onmessage = onEngine;
   w.onerror = e => fail(e.message || "ukjent feil");
@@ -103,25 +141,59 @@ this.t=t-n;this.p=c[n-1];this.q=x[n-1];
 if(this.o.length>=640){const o=Float32Array.from(this.o);this.o=[];this.port.postMessage(o,[o.buffer])}return true}}
 registerProcessor("p",P)`;
 async function openMic(raw, onChunk) {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: raw ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : true });
-  let ctx;
+  // mikrofonen og AudioContext bes om i selve trykket, før noe annet får ta tid
+  const asked = navigator.mediaDevices.getUserMedia({ audio: raw ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : true });
+  let ctx, stream;
   try {
     ctx = new AudioContext();
+    ctx.resume().catch(() => {});
+    stream = await asked;
     const url = URL.createObjectURL(new Blob([PROC], { type: "text/javascript" }));
     await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
     const node = new AudioWorkletNode(ctx, "p");
     node.port.onmessage = e => onChunk(e.data);
     ctx.createMediaStreamSource(stream).connect(node);
-    if (ctx.state !== "running") await ctx.resume();
-  } catch (e) { stream.getTracks().forEach(t => t.stop()); ctx?.close(); throw e; }
-  const track = stream.getAudioTracks()[0];
+    // svarer lyden aldri, går vi videre: vakten i tick() ser at det ikke kommer noe
+    if (ctx.state !== "running") await Promise.race([ctx.resume(), new Promise(r => setTimeout(r, 3000))]);
+  } catch (e) { asked.then(s => s.getTracks().forEach(t => t.stop()), () => {}); ctx?.close(); throw e; }
+  const track = stream.getAudioTracks()[0], wakeUp = () => ctx.resume().catch(() => {});
   track.onended = () => event("mikrofonen ble koblet fra");
   track.onmute = () => event("mikrofonen ble dempet av mobilen");
-  track.onunmute = () => event("mikrofonen er tilbake");
-  ctx.onstatechange = () => { if (run && ctx.state !== "closed") event("lyd: " + ctx.state); };
+  track.onunmute = () => { event("mikrofonen er tilbake"); wakeUp(); };
+  ctx.onstatechange = () => { if (run && ctx.state !== "closed") { event("lyd: " + ctx.state); if (ctx.state !== "running") wakeUp(); } };
   return { stream, ctx };
 }
 function closeMic(m) { if (!m) return; m.ctx.onstatechange = null; m.stream.getTracks().forEach(t => { t.onended = t.onmute = t.onunmute = null; t.stop(); }); m.ctx.close(); }
+
+// ---- vakt over mikrofonen ----
+const MIC = ["", "Mikrofonen stoppet. Prøver igjen …", "Mikrofonen stoppet. Trykk Lytt for å starte igjen.", "Mikrofonen gir ingen lyd. Trykk Lytt for å prøve igjen."];
+function micState(r, s) { r.micState = s; $("mikfeil").hidden = !s; $("mikt").textContent = MIC[s]; $("mikgo").hidden = s < 2; }
+async function reopen(r) {
+  const gen = ++r.micGen;
+  closeMic(r.mic); r.mic = null; r.dead = 0; r.opening = true;
+  try {
+    const m = await openMic(r.raw, onChunk);
+    if (run !== r || r.stopping || gen !== r.micGen) return closeMic(m);
+    r.mic = m; r.dead = 0; r.opening = false;
+  } catch (e) {
+    event("mikrofonfeil: " + e.name);
+    if (run === r && gen === r.micGen) { r.opening = false; micState(r, 2); }
+  }
+}
+// Kommer det ingen lyd på tre sekunder (12 tikk), åpnes mikrofonen én gang til. Hjelper ikke det, sier vi fra.
+function watch(r) {
+  if (!r.useMic || r.stopping) return;
+  if (r.fed > r.fedSeen) {
+    r.fedSeen = r.fed; r.dead = 0;
+    if (r.micState && !(r.micState === 3 && r.peak < 0.001)) micState(r, 0);
+    return;
+  }
+  if (document.hidden) { r.dead = 0; return; }
+  if (++r.dead < (r.opening ? 40 : 12) || r.micState >= 2) return;
+  if (r.micState) return micState(r, 2);
+  event("mikrofonen stoppet, prøver igjen");
+  micState(r, 1); reopen(r);
+}
 
 // ---- hold skjermen våken ----
 // Må startes av selve trykket. Virker ikke nettleserens egen lås, spilles en lydløs film: den holder også skjermen på.
@@ -143,13 +215,13 @@ document.addEventListener("visibilitychange", () => {
   if (!run) return;
   event(document.hidden ? "siden ble skjult" : "siden er synlig igjen");
   save();
-  if (!document.hidden) { if (!wake) keepAwake(); run.mic?.ctx.resume().catch(() => {}); }
+  if (!document.hidden) { if (!wake) keepAwake(); run.dead = 0; run.mic?.ctx.resume().catch(() => {}); }
 });
 
 // ---- lytting ----
 function event(t) { const l = run ? run.log : notes; if (l.length < 200) l.push(run ? `${clock((Date.now() - run.t0) / 1000)} ${t}` : t); }
 function fresh() {
-  return { t0: Date.now(), fed: 0, heard: 0, busyMs: 0, bytes: 0, lag: 0, maxLag: 0, late: 0, level2: 0, minutes: [], words: [], paras: [], log: notes.splice(0), lang: "", key: Math.random(), sents: [], waiting: 0, trMs: 0, trMax: 0, trN: 0, trBytes: 0, pv: "", pvSent: null, pvOff: false, mic: null, peak: 0, quiet: 0, stopping: false, lent: 0 };
+  return { t0: Date.now(), useMic: false, raw: true, micState: 0, micGen: 0, dead: 0, fedSeen: 0, opening: false, fed: 0, heard: 0, busyMs: 0, bytes: 0, lag: 0, maxLag: 0, late: 0, level2: 0, minutes: [], words: [], paras: [], log: notes.splice(0), lang: "", key: Math.random(), sents: [], waiting: 0, trMs: 0, trMax: 0, trN: 0, trBytes: 0, pv: "", pvSent: null, pvOff: false, mic: null, peak: 0, quiet: 0, stopping: false, lent: 0 };
 }
 function onChunk(x) {
   if (!run || run.stopping) return;
@@ -162,36 +234,44 @@ function onChunk(x) {
 }
 // Noen mobiler gir bare stillhet uten nettleserens egen lydbehandling: åpne på nytt med den på.
 async function checkSilent(r) {
-  if (run !== r || r.peak >= 0.001 || !r.mic) return;
+  if (run !== r || r.stopping || r.peak >= 0.001 || !r.mic) return;
   event("ingen lyd, prøver mikrofonen med nettleserens lydbehandling");
-  closeMic(r.mic); r.mic = null;
-  try { const m = await openMic(false, onChunk); if (run === r && !r.stopping) r.mic = m; else closeMic(m); }
-  catch (e) { event("mikrofonfeil: " + e.name); }
+  r.raw = false;
+  await reopen(r);
+  setTimeout(() => { if (run === r && !r.stopping && r.mic && r.peak < 0.001) micState(r, 3); }, 3000);
 }
 async function start(mic = true) {
   if (busy || run) return false;
   busy = true;
+  const signal = stopLoad.signal;
+  let m = null;
+  const quit = t => { closeMic(m); sleepAgain(); show("start"); message(signal.aborted ? "" : t); return false; };
   try {
     message(""); keepAwake(); show("load");
     const lang = LANGS[$("lang").value] ? $("lang").value : "";
     local.set(TKEY, lang);
-    try { await boot(lang); }
-    catch (e) { sleepAgain(); show("start"); message(`Fikk ikke gjort klar språket. Sjekk nettet og prøv igjen. (${e.message})`); return false; }
-    let m = null;
+    $("dlh").textContent = "Venter på mikrofonen"; $("dlt").textContent = ""; $("dl").style.width = "0";
+    // mikrofonen først: da kommer spørsmålet med en gang, og et nei koster ingen nedlasting
     if (mic) {
-      try { m = await openMic(true, onChunk); }
+      const asked = openMic(true, onChunk);
+      try { m = await abortable(asked, signal); }
       catch (e) {
-        sleepAgain(); show("start");
-        message(e.name === "NotAllowedError" ? "Mikrofonen er sperret. Gi siden lov til å bruke mikrofonen i nettleseren, og prøv igjen." : `Fikk ikke åpnet mikrofonen. (${e.name})`);
-        return false;
+        asked.then(closeMic, () => {});
+        return quit(e.name === "NotAllowedError" ? "Mikrofonen er sperret. Gi siden lov til å bruke mikrofonen i nettleseren, og prøv igjen." : `Fikk ikke åpnet mikrofonen. (${e.name})`);
       }
     }
+    try { await boot(lang, signal); }
+    catch (e) { return quit(`Fikk ikke gjort klar språket. Sjekk nettet og prøv igjen. Feil: ${e.message}`); }
+    if (signal.aborted) return quit("");
+    // be nettleseren om å ikke rydde bort modellen
+    if (!local.get("st.lager")) { local.set("st.lager", "1"); navigator.storage?.persist?.().catch(() => {}); }
     [...$("text").querySelectorAll(".para")].forEach(p => p.remove());
     $("dir").textContent = lang ? LANGS[lang].name : "Norsk";
-    $("orig").hidden = !lang; $("trfail").hidden = true; $("nowt").lang = lang || "no";
+    $("orig").hidden = !lang; $("trfail").hidden = true; $("nowt").lang = lang || "no"; $("nowt").dir = dirOf(lang);
     $("hint").hidden = false; $("nowt").textContent = ""; $("newest").hidden = true;
     $("stop").disabled = false; $("stop").textContent = "Stopp";
-    const r = fresh(); r.mic = m; r.lang = lang;
+    const r = fresh(); r.mic = m; r.useMic = mic; r.lang = lang;
+    micState(r, 0);
     worker.postMessage({ type: "start", church: KIRKEORD });
     run = r; show("listen");
     if (mic) setTimeout(() => checkSilent(r), 2500);
@@ -205,7 +285,8 @@ function tick() {
   const secs = (Date.now() - r.t0) / 1000;
   $("lvl").style.transform = `scaleX(${Math.min(1, Math.max(0, (20 * Math.log10((r.level || 0) + 1e-6) + 60) / 50))})`;
   r.quiet = (r.level || 0) < 0.002 ? r.quiet + 1 : 0;
-  $("info").textContent = r.stopping ? "Fullfører" : r.quiet > 40 ? "Hører lite. Flytt mobilen nærmere." : `Lytter ${clock(secs)}`;
+  watch(r);
+  $("info").textContent = r.stopping ? "Fullfører" : r.micState ? "Lytter ikke" : lag > 30 ? `Mobilen henger ${Math.round(lag)} sekunder etter` : r.quiet > 40 ? "Hører lite. Flytt mobilen nærmere." : `Lytter ${clock(secs)}`;
   // henger motoren etter i ti sekunder, slår vi av det som kan unnværes
   r.late = lag > 4 ? r.late + 1 : 0;
   if (r.late > 40 && r.level2 < 2 && !r.stopping) { r.late = 0; r.level2++; event(r.level2 === 1 ? "treg mobil: uten gule ord" : "treg mobil: uten foreløpig tekst"); worker.postMessage({ type: "lighten" }); if (r.level2 === 2) $("nowt").textContent = ""; }
@@ -275,7 +356,7 @@ const shaky = (r, q) => { let n = 0; for (let i = q.from; i <= q.to; i++) if (r.
 function paint(div, r, ids) {
   const no = document.createElement("p"); no.lang = "no"; fill(no, r.words, ids);
   if (!r.lang) return div.replaceChildren(no);
-  const p = document.createElement("p"); p.lang = r.lang; p.dir = "auto"; no.className = "orig";
+  const p = document.createElement("p"); p.lang = r.lang; p.dir = dirOf(r.lang); no.className = "orig";
   for (const q of within(r, ids)) {
     if (!q.tr) continue;
     if (p.childNodes.length) p.append(" ");
@@ -342,7 +423,7 @@ function translatorFailed(t) {
   const r = run; if (!r || !r.lang) return;
   event("oversetteren stoppet: " + t);
   r.lang = ""; r.waiting = 0; r.sents = [];
-  $("dir").textContent = "Norsk"; $("orig").hidden = true; $("trfail").hidden = false; $("nowt").lang = "no"; $("nowt").textContent = r.pv;
+  $("dir").textContent = "Norsk"; $("orig").hidden = true; $("trfail").hidden = false; $("nowt").lang = "no"; $("nowt").dir = "ltr"; $("nowt").textContent = r.pv;
   repaint(new Set(r.paras.keys()));
   if (r.finished) end("ferdig");
 }
@@ -359,8 +440,8 @@ function onEngine(e) {
   }
 }
 function fail(t) {
-  worker?.terminate(); worker = null;
-  if (run) { event("feil: " + t); end("feil"); } else { sleepAgain(); show("start"); message("Noe gikk galt. Prøv igjen. (" + t + ")"); }
+  worker?.terminate(); worker = null; asr = null;
+  if (run) { event("feil: " + t); end("feil"); } else { sleepAgain(); show("start"); message("Noe gikk galt. Prøv igjen. Feil: " + t); }
 }
 
 // ---- slutt og lagring ----
@@ -372,7 +453,7 @@ function save(state = "avbrutt") { if (run) { run.saved = Date.now(); if (run.wo
 function stop() {
   if (!run || run.stopping) return;
   run.stopping = true; run.lagAtStop = run.lag; $("stop").disabled = true; $("stop").textContent = "Fullfører …";
-  closeMic(run.mic); run.mic = null;
+  closeMic(run.mic); run.mic = null; micState(run, 0);
   worker.postMessage({ type: "stop" });
 }
 function end(state) {
@@ -407,6 +488,8 @@ async function copy(btn, text) {
   catch { btn.textContent = "Fikk ikke kopiert. Marker teksten selv."; }
 }
 $("go").onclick = () => start();
+$("cancel").onclick = () => { stopLoad.abort(); stopLoad = new AbortController(); asr = null; };
+$("mikgo").onclick = () => { const r = run; if (!r || r.stopping) return; if (!wake) keepAwake(); micState(r, 1); reopen(r); };
 $("stop").onclick = stop;
 $("again").onclick = () => { show("start"); message(""); $("oldBtn").hidden = !last; };
 $("copy").onclick = () => copy($("copy"), plain(last));

@@ -12,6 +12,14 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      # språkmodellene hentes fra Mozilla, så alle testene kjører også her
+      - uses: actions/cache@v6
+        with:
+          path: |
+            public/o/*.bin
+            !public/o/bergamot.bin
+          key: sprak-${{ hashFiles('verktoy/sprak.json') }}
+      - run: npm run sprak
       - run: npm run check
 
   build:
@@ -22,4 +30,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: npm
+      - run: npm ci
       - run: npm run build

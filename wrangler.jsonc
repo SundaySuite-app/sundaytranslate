@@ -5,6 +5,6 @@
   "assets": { "directory": "./public" },
   "routes": [{ "pattern": "translate.sundaysuite.app", "custom_domain": true }],
   "observability": { "enabled": true },
-  // Prøveadressen, for å teste før den ekte siden: npx wrangler@4 deploy --env prove
+  // Prøveadressen, for å teste før den ekte siden: npm run deploy:prove
   "env": { "prove": { "name": "sundaytranslate-prove", "workers_dev": true, "routes": [] } }
 }

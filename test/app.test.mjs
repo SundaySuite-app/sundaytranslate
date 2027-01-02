@@ -1,5 +1,5 @@
 import test from "node:test"; import assert from "node:assert/strict";
-import fs from "node:fs"; import vm from "node:vm"; import zlib from "node:zlib"; import { fileURLToPath } from "node:url";
+import fs from "node:fs"; import { createHash } from "node:crypto"; import vm from "node:vm"; import zlib from "node:zlib"; import { fileURLToPath } from "node:url";
 const D = fileURLToPath(new URL("../public/", import.meta.url)), rd = f => fs.readFileSync(D + f);
 const ab = b => b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
 
@@ -29,6 +29,13 @@ test("skriptene har gyldig syntaks", () => { for (const f of ["app.js", "engine.
 test("nedlastingsmåleren kjenner riktig modellstørrelse", () => {
   const n = Number(/MODEL_BYTES = (\d+)/.exec(rd("app.js"))[1]);
   assert.equal(rd("m/norsk2-1.bin").length + rd("m/norsk2-2.bin").length, n);
+});
+
+test("filene mobilen lagrer, er de samme som CACHE-navnet ble gitt til", () => {
+  const h = createHash("sha256");
+  for (const f of ["tinyasr-mt-relaxed.wasm", "tinyasr-mt.wasm", "tinyasr-relaxed.wasm", "tinyasr.wasm", "vad.bin"]) h.update(rd("m/" + f));
+  // Endres en av filene: gi CACHE i app.js nytt navn, ellers bruker mobilene den gamle, og oppdater begge her.
+  assert.deepEqual([/CACHE = "([^"]+)"/.exec(rd("app.js"))[1], h.digest("hex").slice(0, 16)], ["tinyasr-c2e03f2-norsk2", "b7bcba57dc9a8b24"]);
 });
 
 const pairs = JSON.parse(fs.readFileSync(new URL("../verktoy/sprak.json", import.meta.url)));
@@ -71,6 +78,24 @@ test("a-former blir forstått", { skip }, async () => {
   for (const [no, en] of [["Vi husker minna fra krigen.", /memor/i], ["Plaga kom over Egypt.", /plague/i], ["Barna og jenta gikk hjem.", /(children|kids).*girl/i]]) assert.match(await t(no), en, no);
 });
 
+test("er og de avgjør hva a-formen betyr", { skip }, async () => {
+  const t = await translator("nben");
+  for (const [no, en] of [["Det er trua som frelser deg.", /the faith that saves/i], ["De trua ham på livet.", /threatened him/i], ["Soldatene trua ham.", /threatened him/i], ["Herren er styrka mi.", /is my strength/i], ["Han er styrka vår.", /our strength/i],
+    ["Presten preika lenge i dag.", /preached/i], ["Konfirmantene samles.", /^The young/], ["Preika var god.", /sermon was good/i], ["Det er landa som trenger hjelp.", /countries/i]]) assert.match(await t(no), en, no);
+});
+
+test("kirkeord modellen bommer på", { skip }, async () => {
+  const t = await translator("nben");
+  for (const [no, en] of [["Kristus er oppstanden.", /Christ has risen/], ["Ja, han er sannelig oppstanden.", /he has certainly risen/], ["Herren er oppstanden.", /Lord is resurrected/], ["Han er oppstanden fra de døde.", /risen from the dead/],
+    ["Vi går til nattverd.", /communion/], ["Vi tar opp takkoffer.", /offering/], ["Takkofferet i dag går til misjonen.", /^The offering.*mission/], ["Skriftemål og forbønn.", /^Confession and intercession/], ["Presten lyser velsignelsen.", /gives the blessing/], ["Vi møtes på bedehuset.", /prayer house/]]) assert.match(await t(no), en, no);
+});
+
+test("Joel og Malaki får engelsk versinndeling", { skip }, async () => {
+  const t = await translator("nben");
+  for (const [no, vil] of [["Vi leser Joel 3,1 i dag.", "Joel 2:28"], ["Vi leser Joel 3,1–5 i dag.", "Joel 2:28-32"], ["Vi leser Joel 3 i dag.", "Joel 2:28-32"], ["Vi leser Joel 4,2 i dag.", "Joel 3:2"], ["Vi leser Joel 4 i dag.", "Joel 3"],
+    ["Vi leser Malaki 3,19 i dag.", "Malachi 4:1"], ["Vi leser Malaki 3,19–24 i dag.", "Malachi 4:1-6"], ["Vi leser Malaki 3,17–20 i dag.", "Malachi 3:17-4:2"], ["Vi leser Malaki 3,10 i dag.", "Malachi 3:10"]]) assert.ok((await t(no)).replace(/–/g, "-").includes(vil), `${no} ${await t(no)}`);
+});
+
 test("alle språkene gir tekst i riktig skrift", { skip }, async () => {
   for (const [l, re] of [["uk", /[а-яіїє]{4}/i], ["pl", /ł|ą|ę|ś|z/], ["es", /gracia/i], ["ar", /[\u0600-\u06ff]{4}/], ["fa", /[\u0600-\u06ff]{4}/]]) assert.match(await (await translator("nben", "en" + l))("Vi er frelst av nåde."), re, l);
 });
@@ -109,6 +134,25 @@ test("bibelsteder kjennes igjen, også når boka er hørt litt feil", () => {
 test("vanlig tale blir ikke til bibelsteder", () => {
   for (const t of ["Naboen heter Lukas og er 12 år.", "Kapittel 3 i boka handler om matlaging.", "Markus 5 år kom på besøk", "Johannes og jeg gikk 3 turer", "De 3 første versene er fine", "Romerne 8 sto der", "Vi leser vers 5 på nytt",
     "Josva kapittel 99, vers 1", "Det var 3 til 400 mennesker der", "Peter 3 og Daniel 4", "I boka, kapittel 3, vers 2"]) assert.deepEqual(steder(t), [], t);
+});
+
+test("salmenummer i sangen er ikke bibelsted", () => {
+  for (const t of ["Vi synger salme 42", "Nå skal vi synge salme 42, vers 1 til 3.", "Vi sang Salme 23 sist søndag", "Salme nummer 42", "Vi finner sang nummer salme 100"]) assert.deepEqual(steder(t), [], t);
+  assert.deepEqual(steder("Vi har sunget. Salme 23 sier det."), ["Salme 23"]);
+});
+
+test("liturgiske lesetekster og forkortelser kjennes igjen", () => {
+  for (const [t, vil] of [["Det står skrevet hos profeten Jesaja i det 9. kapittel.", "Jesaja 9"], ["Dette hellige evangelium står skrevet hos evangelisten Lukas i det 2. kapittel.", "Lukas 2"], ["hos evangelisten Matteus i det femte kapittel, vers 3.", "Matteus 5,3"],
+    ["Paulus' første brev til korinterne, kapittel 13", "1. Korinterbrev 13"], ["Paulus' andre brev til Timoteus 3, vers 16.", "2. Timoteusbrev 3,16"], ["i brevet til romerne 8", "Romerbrevet 8"], ["Peters første brev 2, vers 9", "1. Petersbrev 2,9"],
+    ["Apostelgjerningene 2, vers 42", "Apostlenes gjerninger 2,42"], ["Andre Johannes brev vers 6", "2. Johannesbrev 6"], ["Ruth 2, vers 3", "Rut 2,3"], ["Salmenes bok 23", "Salme 23"], ["Salme hundre og tre", "Salme 103"], ["Salme etthundreogfemti", "Salme 150"], ["Jesaja sekstien", "Jesaja 61"], ["Salme hundre og nitten, vers hundre og fem.", "Salme 119,105"],
+    ["1 Kor 13", "1. Korinterbrev 13"], ["Les 1. Kor. 13 hjemme.", "1. Korinterbrev 13"], ["Joh 3,16", "Johannes 3,16"], ["Joh. 3,16.", "Johannes 3,16"], ["1 Joh 4,19", "1. Johannesbrev 4,19"], ["Rom 8,28", "Romerbrevet 8,28"], ["Matt 5,3", "Matteus 5,3"], ["Apg 2,42", "Apostlenes gjerninger 2,42"], ["Sal 23", "Salme 23"], ["Jer. 29,11", "Jeremia 29,11"],
+    ["Første Johannes 4, vers 19", "1. Johannesbrev 4,19"], ["Joel 4, vers 2", "Joel 4,2"], ["Obadja vers 3", "Obadja 3"], ["Filemon vers 6", "Filemon 6"], ["Judas brev vers 3", "Judas 3"]]) assert.deepEqual(steder(t), [vil], t);
+});
+
+test("falske bibelsteder", () => {
+  for (const t of ["Kong Salomos 3 sønner", "For det andre Peter 3 ganger", "den andre Samuel 2 ganger", "Jesaja 6 år", "Hosea 6 uker", "Mikal kapittel 3", "i samme kapittel 3, vers 5", "Markus 5 år kom på besøk",
+    "Møtet er i rom 8", "Rom 8 er ledig", "Vi sitter i sal 2", "Sangkoret har 2 kor 3 ganger", "Judas 30 sølvpenger", "Judas vers 3", "Filemon 1 kom"]) assert.deepEqual(steder(t), [], t);
+  assert.deepEqual(steder("For det første, Johannes 3,16 sier det."), ["Johannes 3,16"]);
 });
 
 test("ordlisten har plass i motoren", () => { const k = bibel().KIRKEORD; assert.ok(k.length <= 32); assert.equal(new Set(k).size, k.length); });
